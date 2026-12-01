@@ -1,10 +1,12 @@
 const express = require("express");
 const villagePeopleRoute =
   express.Router();
-const VerifyToken = require(
-  "../../../Middleware/verifyToken"
-);
+const requireRole = require("../../../Middleware/requireRole");
+const validateObjectId = require("../../../Middleware/validateObjectId");
+const { ACCESS } = require("../../lib/roles");
+const VerifyToken = requireRole(ACCESS.members);
 
+// router.param applies to every route below
 const {
   createVillagePersonController,
   getAllVillagePeopleController,
@@ -20,6 +22,8 @@ const {
 // CREATE PERSON
 // ======================================================
 
+villagePeopleRoute.param("id", validateObjectId);
+
 villagePeopleRoute.post(
   "/",
   VerifyToken,
@@ -32,6 +36,7 @@ villagePeopleRoute.post(
 
 villagePeopleRoute.get(
   "/",
+  VerifyToken, // members only: personal data (phone, NID, blood group)
   getAllVillagePeopleController
 );
 
@@ -41,6 +46,7 @@ villagePeopleRoute.get(
 
 villagePeopleRoute.get(
   "/:id",
+  VerifyToken, // members only: personal data (phone, NID, blood group)
   getSingleVillagePersonController
 );
 
@@ -90,6 +96,7 @@ villagePeopleRoute.put(
 
 villagePeopleRoute.get(
   "/family/tree/:id",
+  VerifyToken, // members only: personal data (phone, NID, blood group)
   getFamilyTreeController
 );
 

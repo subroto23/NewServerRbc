@@ -1,19 +1,16 @@
 const express = require("express");
 const MonthCadaPostController = require("../../Controller/MonthCadaController/MonthCadaPostController");
-const VerifyToken = require("../../../Middleware/verifyToken");
 const MonthCadaGetController = require("../../Controller/MonthCadaController/MonthCadaGetController");
 const MonthCadaAdminGetController = require("../../Controller/MonthCadaController/MonthCadaAdminGetController");
-const verifyAdmin = require("../../../Middleware/verifyAdmin");
+const VerifyToken = require("../../../Middleware/verifyToken");
+const requireRole = require("../../../Middleware/requireRole");
+const { ACCESS } = require("../../lib/roles");
+
 const MonthCadaRoute = express.Router();
 
-//post Req
 MonthCadaRoute.get("/", VerifyToken, MonthCadaGetController);
+// Everyone's dues: admins only. Members read their own count from GET "/".
+MonthCadaRoute.get("/admin", requireRole(ACCESS.admin), MonthCadaAdminGetController);
+MonthCadaRoute.post("/create", requireRole(ACCESS.admin), MonthCadaPostController);
 
-MonthCadaRoute.get(
-  "/admin",
-  // VerifyToken,
-  // verifyAdmin,
-  MonthCadaAdminGetController,
-);
-MonthCadaRoute.post("/create", VerifyToken, MonthCadaPostController);
 module.exports = MonthCadaRoute;

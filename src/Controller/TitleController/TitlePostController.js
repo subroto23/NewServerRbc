@@ -6,7 +6,7 @@ const titlePostController = async (req, res, next) => {
   try {
     const email = req?.decoded?.email;
     if (!email) {
-      return;
+      return res.status(401).send({ success: false, message: "অনুমতি নেই বা তথ্য অসম্পূর্ণ" });
     }
     const { title } = req.body;
     const bodyDatas = {

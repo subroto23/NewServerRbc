@@ -12,12 +12,10 @@ const client = new MongoClient(mongodbUrl, {
 
 //
 const mongodbConnection = async () => {
-  try {
-    // await client.connect();
-    console.log("Mongodb Connected Successfully");
-  } catch (error) {
-    console.log("Mongodb Not Connected");
-  }
+  await client.connect();
+  await client.db("rbcDatabase").command({ ping: 1 });
+  await ensureIndexes();
+  console.log("MongoDB connected");
 };
 const userSchemaModel = client.db("rbcDatabase").collection("users");
 const Cada = client.db("rbcDatabase").collection("cadas");
@@ -41,9 +39,26 @@ const bottomAppsBannerCollection = client
 const postAppsCollection = client.db("rbcDatabase").collection("appsPost");
 const googleMeetLink = client.db("googleMeetLink").collection("googleMeetLink");
 const villagePeople = client.db("villagePeople").collection("villagePeople");
+const dueTransactions = client.db("rbcDatabase").collection("dueTransactions");
+const cadaPayments = client.db("rbcDatabase").collection("cadaPayments");
+// Notices, payslips and reports generated from the dashboard, stored as text.
+const generatedDocuments = client.db("rbcDatabase").collection("generatedDocuments");
+
+async function ensureIndexes() {
+  await Promise.all([
+    dueTransactions.createIndex({ dueId: 1, createdAt: -1 }),
+    cadaPayments.createIndex({ cadaId: 1, createdAt: -1 }),
+    earnsCollection.createIndex({ paymentId: 1 }, { sparse: true }),
+    generatedDocuments.createIndex({ type: 1, createdAt: -1 }),
+  ]);
+}
 
 //Export MongoDb Collections
 module.exports = {
+  client,
+  generatedDocuments,
+  dueTransactions,
+  cadaPayments,
   userSchemaModel,
   monthcada,
   Cada,

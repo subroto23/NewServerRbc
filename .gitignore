@@ -130,6 +130,6 @@ dist
 .pnp.*
 .vercel
 firebase-adminsdk.json
-*.json
+firebase-adminsdk*.json
 firebase-adminsdk.json
 .env

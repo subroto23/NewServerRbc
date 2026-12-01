@@ -1,17 +1,18 @@
 const { ObjectId } = require("mongodb");
+const createHttpError = require("http-errors");
 const { authUser } = require("../../Dbconfig/DatabaseConfig");
 
-const UsergetIdController = async (req, res) => {
+const UsergetIdController = async (req, res, next) => {
   try {
-    const email = req?.decoded?.email;
-    if (!email) {
-      return res.send("Invalid");
-    }
-    const id = req?.params?.id;
-    const result = await authUser.find({ _id: new ObjectId(id) });
-    res.status(200).send(result);
+    const user = await authUser.findOne(
+      { _id: new ObjectId(req.params.id) },
+      { projection: { uid: 0 } },
+    );
+    if (!user) throw createHttpError(404, "ইউজার পাওয়া যায়নি");
+    res.status(200).send(user);
   } catch (error) {
-    console.log(error);
+    next(error);
   }
 };
+
 module.exports = UsergetIdController;

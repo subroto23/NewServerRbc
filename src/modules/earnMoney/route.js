@@ -1,10 +1,21 @@
 const express = require("express");
-const earnValues = require("./controller");
-const earnRoutes = express.Router();
+const c = require("./controller");
+const requireRole = require("../../../Middleware/requireRole");
+const validateObjectId = require("../../../Middleware/validateObjectId");
+const { writeLimiter } = require("../../../Middleware/security");
+const { ACCESS } = require("../../lib/roles");
 
-earnRoutes.post("/create-earns", earnValues.createEarnController);
-earnRoutes.get("/", earnValues.getAllEarnController);
-earnRoutes.get("/:id", earnValues.getSingleEarnController);
-earnRoutes.delete("/delete/:id", earnValues.deleteEarnController);
-earnRoutes.patch("/update", earnValues.updateEarnController);
+const earnRoutes = express.Router();
+earnRoutes.param("id", validateObjectId);
+const admin = requireRole(ACCESS.admin);
+
+earnRoutes.get("/", c.getAllEarnController);
+earnRoutes.get("/:id", c.getSingleEarnController);
+earnRoutes.post("/create-earns", admin, writeLimiter, c.createEarnController);
+earnRoutes.patch("/update", admin, writeLimiter, c.updateEarnController);
+earnRoutes.patch("/update/:id", admin, writeLimiter, c.updateEarnController);
+earnRoutes.delete("/delete/:id", admin, c.deleteEarnController);
+// The web app calls DELETE /:id
+earnRoutes.delete("/:id", admin, c.deleteEarnController);
+
 module.exports = earnRoutes;

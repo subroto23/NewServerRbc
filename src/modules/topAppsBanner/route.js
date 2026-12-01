@@ -1,11 +1,15 @@
 const express = require("express");
 const topBannerController = require("./controller");
-const topAppsBannerRoutes = express.Router();
+const requireRole = require("../../../Middleware/requireRole");
+const validateObjectId = require("../../../Middleware/validateObjectId");
+const { ACCESS } = require("../../lib/roles");
 
-topAppsBannerRoutes.post("/", topBannerController.topAppsBannerPostController);
+const topAppsBannerRoutes = express.Router();
+topAppsBannerRoutes.param("id", validateObjectId);
+const admin = requireRole(ACCESS.admin);
+
 topAppsBannerRoutes.get("/", topBannerController.topAppsBannerAllGetController);
-topAppsBannerRoutes.delete(
-  "/:id",
-  topBannerController.topAppsBannerDeleteController
-);
+topAppsBannerRoutes.post("/", admin, topBannerController.topAppsBannerPostController);
+topAppsBannerRoutes.delete("/:id", admin, topBannerController.topAppsBannerDeleteController);
+
 module.exports = topAppsBannerRoutes;

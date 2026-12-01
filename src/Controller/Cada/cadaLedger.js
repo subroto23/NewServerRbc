@@ -1,0 +1,117 @@
+const { ObjectId } = require("mongodb");
+const createHttpError = require("http-errors");
+const { client, Cada, cadaPayments, earnsCollection } = require("../../Dbconfig/DatabaseConfig");
+const { handleSuccess } = require("../../Services/SuccessError");
+const { parseAmount, toNumber, round2, cleanText, isoDate } = require("../../lib/money");
+const sendPushNotification = require("../Notification/pushNotification");
+
+const EARN_CATEGORIES = ["village", "rbc"];
+
+/**
+ * Records a chanda payment. When addToIncome is on, the chanda total and the
+ * income-table entry are written in one transaction: either both are saved
+ * or neither is.
+ */
+const recordPayment = async ({ cadaId, amount, note, date, addToIncome, category, user, fixedTk }) => {
+  const session = client.startSession();
+  try {
+    let result;
+    await session.withTransaction(async () => {
+      const cada = await Cada.findOne({ _id: cadaId }, { session });
+      if (!cada) throw createHttpError(404, "চাঁদার তথ্য পাওয়া যায়নি");
+
+      const paidBefore = toNumber(cada.paidTk);
+      const paidAfter = round2(paidBefore + amount);
+      const set = { paidTk: paidAfter, updatedAt: new Date() };
+      if (fixedTk !== undefined) set.fixedTk = fixedTk;
+      await Cada.updateOne({ _id: cadaId }, { $set: set }, { session });
+
+      const paymentId = new ObjectId();
+      let earnId = null;
+      if (addToIncome) {
+        ({ insertedId: earnId } = await earnsCollection.insertOne(
+          {
+            earnDate: date,
+            senderName: cada.name,
+            earnDetails: note ? `পূজার চাঁদা - ${note}` : "পূজার চাঁদা",
+            earnValue: amount,
+            catagory: category,
+            type: "pujaCada",
+            source: "cada",
+            cadaId,
+            paymentId,
+            createdBy: user.email,
+            createdAt: new Date(),
+          },
+          { session },
+        ));
+      }
+
+      result = {
+        _id: paymentId,
+        cadaId,
+        name: cada.name,
+        amount,
+        note,
+        date,
+        paidBefore,
+        paidAfter,
+        earnId,
+        createdBy: { email: user.email, name: user.name },
+        createdAt: new Date(),
+      };
+      await cadaPayments.insertOne(result, { session });
+    });
+    return result;
+  } finally {
+    await session.endSession();
+  }
+};
+
+const notify = (name, amount) =>
+  sendPushNotification({
+    title: `${name} পূজার প্রণামী প্রদান করেছেন`,
+    description: `${amount} টাকা প্রদান করেছেন। পূজা কমিটির পক্ষ থেকে ধন্যবাদ`,
+    deepLink: "rbc://meeting",
+  }).catch((error) => console.error("push notification failed:", error.message));
+
+const readPaymentInput = (body = {}) => ({
+  amount: parseAmount(body.amount),
+  note: cleanText(body.note),
+  date: isoDate(body.date),
+  addToIncome: body.addToIncome !== false && body.addToIncome !== "false",
+  category: EARN_CATEGORIES.includes(body.category) ? body.category : "village",
+});
+
+const addPayment = async (req, res, next) => {
+  try {
+    const input = readPaymentInput(req.body);
+    const payment = await recordPayment({ ...input, cadaId: new ObjectId(req.params.id), user: req.user });
+    notify(payment.name, payment.amount);
+    return handleSuccess(res, {
+      statusCode: 201,
+      message: input.addToIncome
+        ? "চাঁদা জমা হয়েছে এবং আয়ের টেবিলে যুক্ত হয়েছে"
+        : "চাঁদা জমা হয়েছে",
+      payload: payment,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const listPayments = async (req, res, next) => {
+  try {
+    const cadaId = new ObjectId(req.params.id);
+    const [cada, history] = await Promise.all([
+      Cada.findOne({ _id: cadaId }),
+      cadaPayments.find({ cadaId }).sort({ createdAt: -1 }).limit(500).toArray(),
+    ]);
+    if (!cada) throw createHttpError(404, "চাঁদার তথ্য পাওয়া যায়নি");
+    return handleSuccess(res, { message: "জমার ইতিহাস", payload: { cada, history } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports = { recordPayment, addPayment, listPayments, notify, readPaymentInput };

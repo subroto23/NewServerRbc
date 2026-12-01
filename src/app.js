@@ -23,14 +23,47 @@ const csvOrPdfRoute = require("./modules/csvOrPdfDownload/csvAndPdfRoute");
 const googleMeetRoute = require("./modules/googleMeet/route");
 const villagePeopleRoute = require("./modules/villagePeople/route");
 
+const { allowedOrigins } = require("./secret");
+const { securityHeaders, sanitizeInput, apiLimiter } = require("../Middleware/security");
+const { notFound, errorHandler } = require("../Middleware/errorHandler");
+
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
+// Safety net: a request that has not been answered in 25 s gets a 504 instead
+// of hanging (a hanging request makes the browser wait and then retry).
+app.use((req, res, next) => {
+  const timer = setTimeout(() => {
+    if (!res.headersSent) res.status(504).send({ success: false, message: "সার্ভার সময়মতো উত্তর দিতে পারেনি" });
+  }, 25_000);
+  res.on("finish", () => clearTimeout(timer));
+  res.on("close", () => clearTimeout(timer));
+  next();
+});
+app.use(securityHeaders);
 app.use(
   cors({
-    origin: ["http://localhost:3000", "https://rbcweb.vercel.app","https://rbcweb.site","https://api.rbcweb.site/"],
-  })
+    // Requests without an Origin header (mobile app, cron, server-to-server)
+    // are allowed; browsers are limited to our own sites.
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.includes(origin.replace(/\/+$/, ""))) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+    maxAge: 86400,
+  }),
 );
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+// Image uploads parse their own (larger) body before the global parser.
+app.use("/api/v1/uploads", require("./modules/uploads/route"));
+app.use(express.json({ limit: "2mb" }));
+app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 app.use(cookieParser());
+app.use(sanitizeInput);
+app.use(apiLimiter);
+
+app.get("/health", (req, res) => res.json({ status: "ok" }));
 
 //PujaParbo Route
 app.use("/puja/parbon", pujaparbonRoute);
@@ -90,7 +123,16 @@ app.use("/api/v1/pdv-csv-generate",csvOrPdfRoute);
 //google Meet
 app.use("/api/v1/google-meet",googleMeetRoute);
 
+//Push broadcast (admin / contributors)
+app.use("/api/v1/push/broadcast", require("./modules/broadcast/route"));
+
 //village People
 app.use("/api/v1/village-people",villagePeopleRoute);
+
+// Generated notices / payslips / reports (stored as text)
+app.use("/api/v1/documents", require("./modules/documents/route"));
+
+app.use(notFound);
+app.use(errorHandler);
 
 module.exports = app;

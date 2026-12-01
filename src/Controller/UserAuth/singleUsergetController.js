@@ -1,15 +1,15 @@
 const { authUser } = require("../../Dbconfig/DatabaseConfig");
 
-const singleUsergetController = async (req, res) => {
+const singleUsergetController = async (req, res, next) => {
   try {
-    const email = req?.decoded?.email;
-    if (!email) {
-      return res.send("Invalid");
-    }
-    const result = await authUser.findOne({ email });
-    res.status(200).send(result);
+    const user = await authUser.findOne(
+      { email: req.user.email },
+      { projection: { uid: 0 } },
+    );
+    res.status(200).send(user);
   } catch (error) {
-    console.log(error);
+    next(error);
   }
 };
+
 module.exports = singleUsergetController;

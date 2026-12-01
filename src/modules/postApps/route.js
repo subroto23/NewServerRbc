@@ -1,20 +1,24 @@
 const express = require("express");
-const appPostsRoute = express.Router();
-const VerifyToken = require("../../../Middleware/verifyToken");
 const appPostController = require("./controller");
+const VerifyToken = require("../../../Middleware/verifyToken");
+const ownerOrRole = require("../../../Middleware/ownerOrRole");
+const validateObjectId = require("../../../Middleware/validateObjectId");
+const { writeLimiter } = require("../../../Middleware/security");
+const { postAppsCollection } = require("../../Dbconfig/DatabaseConfig");
+const { ACCESS } = require("../../lib/roles");
 
-appPostsRoute.post("/", VerifyToken, appPostController.appPostCreateController);
+const appPostsRoute = express.Router();
+appPostsRoute.param("id", validateObjectId);
+
 appPostsRoute.get("/", appPostController.appPostAllGetController);
+appPostsRoute.get("/user/posts", VerifyToken, appPostController.appPostUserGetController);
 appPostsRoute.get("/:id", appPostController.appPostIdBasedController);
+appPostsRoute.post("/", VerifyToken, writeLimiter, appPostController.appPostCreateController);
 appPostsRoute.delete(
   "/:id",
   VerifyToken,
-  appPostController.appPostDeleteController
-);
-appPostsRoute.get(
-  "/user/posts",
-  VerifyToken,
-  appPostController.appPostUserGetController
+  ownerOrRole(postAppsCollection, ACCESS.cadaManagers),
+  appPostController.appPostDeleteController,
 );
 
 module.exports = appPostsRoute;

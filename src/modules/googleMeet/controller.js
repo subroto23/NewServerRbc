@@ -88,7 +88,8 @@ const googleMeetCreateUpdateController = async (
         "Push Notification Error:",
         error
       );
-    }
+      if (typeof res !== "undefined" && res && !res.headersSent) res.status(500).send({ success: false, message: "সার্ভারে সমস্যা হয়েছে, আবার চেষ্টা করুন" });
+  }
 
     // ============================================
     // RESPONSE

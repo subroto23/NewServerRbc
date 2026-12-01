@@ -1,25 +1,11 @@
 const express = require("express");
+const requireRole = require("../../../Middleware/requireRole");
+const { ACCESS } = require("../../lib/roles");
+const { googleMeetCreateUpdateController, googleMeetGetController } = require("./controller");
+
 const googleMeetRoute = express.Router();
-const VerifyToken = require("../../../Middleware/verifyToken");
 
-const {
-  googleMeetCreateUpdateController,
-  googleMeetGetController,
-  googleMeetDeleteController,
-} = require("./controller");
-
-// Create / Update
-googleMeetRoute.post(
-  "/",
-  VerifyToken,
-  googleMeetCreateUpdateController
-);
-                                                                        
-// Get
-googleMeetRoute.get(
-  "/",
-  googleMeetGetController
-);
-
+googleMeetRoute.get("/", googleMeetGetController);
+googleMeetRoute.post("/", requireRole(ACCESS.admin), googleMeetCreateUpdateController);
 
 module.exports = googleMeetRoute;

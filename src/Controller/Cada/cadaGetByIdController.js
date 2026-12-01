@@ -1,22 +1,16 @@
-const { handleSuccess } = require("../../Services/SuccessError");
 const { ObjectId } = require("mongodb");
+const createHttpError = require("http-errors");
 const { Cada } = require("../../Dbconfig/DatabaseConfig");
+const { handleSuccess } = require("../../Services/SuccessError");
 
 const cadaGetByIdController = async (req, res, next) => {
   try {
-    const email = req?.decoded?.email;
-    if (!email) {
-      return;
-    }
-    const id = req?.params?.id;
-    const dataValue = await Cada.findOne({ _id: new ObjectId(id) });
-    return handleSuccess(res, {
-      statusCode: 200,
-      message: "সফলভাবে তথ্যটি পাওয়া গিয়েছে",
-      payload: dataValue,
-    });
+    const dataValue = await Cada.findOne({ _id: new ObjectId(req.params.id) });
+    if (!dataValue) throw createHttpError(404, "তথ্যটি পাওয়া যায়নি");
+    return handleSuccess(res, { message: "সফলভাবে তথ্যটি পাওয়া গিয়েছে", payload: dataValue });
   } catch (error) {
     next(error);
   }
 };
+
 module.exports = cadaGetByIdController;

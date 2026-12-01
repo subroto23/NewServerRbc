@@ -1,22 +1,26 @@
+const { ObjectId } = require("mongodb");
 const createHttpError = require("http-errors");
 const { handleSuccess } = require("../../Services/SuccessError");
-const { ObjectId } = require("mongodb");
-const { DueModel } = require("../../Dbconfig/DatabaseConfig");
+const { DueModel, dueTransactions, client } = require("../../Dbconfig/DatabaseConfig");
 
 const DueDeleteController = async (req, res, next) => {
   try {
-    const id = req.params.id;
-    const dataValue = await DueModel.deleteOne({ _id: new ObjectId(id) });
-    if (!dataValue) {
-      throw createHttpError("তথ্যটি খুজে পাওয়া যাচ্ছে না।");
+    const _id = new ObjectId(req.params.id);
+    const session = client.startSession();
+    let deletedCount = 0;
+    try {
+      await session.withTransaction(async () => {
+        ({ deletedCount } = await DueModel.deleteOne({ _id }, { session }));
+        await dueTransactions.deleteMany({ dueId: _id }, { session });
+      });
+    } finally {
+      await session.endSession();
     }
-    return handleSuccess(res, {
-      statusCode: 200,
-      message: "সফলভাবে তথ্যটি ডিলেট করা হয়েছে",
-      payload: { dataValue },
-    });
+    if (!deletedCount) throw createHttpError(404, "তথ্যটি খুজে পাওয়া যাচ্ছে না।");
+    return handleSuccess(res, { message: "সফলভাবে তথ্যটি ডিলেট করা হয়েছে", payload: { deletedCount } });
   } catch (error) {
     next(error);
   }
 };
+
 module.exports = DueDeleteController;

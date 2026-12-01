@@ -1,21 +1,18 @@
 const { ObjectId } = require("mongodb");
+const createHttpError = require("http-errors");
 const { Cada } = require("../../Dbconfig/DatabaseConfig");
+const { handleSuccess } = require("../../Services/SuccessError");
 
+// Income entries created from this chanda stay in the income table on purpose:
+// that money was really received.
 const cadaDeleteById = async (req, res, next) => {
   try {
-    const email = req?.decoded?.email;
-    if (!email) {
-      return;
-    }
-    const id = req.params.id;
-    const deleteValue = await Cada.findOneAndDelete({ _id: new ObjectId(id) });
-    return handleSuccess(res, {
-      statusCode: 200,
-      message: "সফলভাবে তথ্যটি ডিলেট করা হয়েছে",
-      payload: deleteValue,
-    });
+    const deleted = await Cada.findOneAndDelete({ _id: new ObjectId(req.params.id) });
+    if (!deleted) throw createHttpError(404, "তথ্যটি পাওয়া যায়নি");
+    return handleSuccess(res, { message: "সফলভাবে তথ্যটি ডিলেট করা হয়েছে", payload: deleted });
   } catch (error) {
     next(error);
   }
 };
+
 module.exports = cadaDeleteById;

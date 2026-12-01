@@ -1,0 +1,89 @@
+const { ObjectId } = require("mongodb");
+const createHttpError = require("http-errors");
+const { parseAmount, cleanText, isoDate } = require("../lib/money");
+
+/**
+ * Shared income/expense controller. Only the listed fields are ever written,
+ * so a request cannot inject arbitrary keys into the collection.
+ *
+ * fields = { date: "earnDate", person: "senderName", details: "earnDetails", value: "earnValue" }
+ * categories = the values the form may send as `catagory`
+ */
+const createFinanceController = (collection, fields, { categories = ["rbc", "village"] } = {}) => {
+  const CATEGORIES = categories;
+  const pick = (body = {}, { partial = false } = {}) => {
+    const doc = {};
+    const has = (key) => body[key] !== undefined;
+    if (!partial || has(fields.date)) doc[fields.date] = isoDate(body[fields.date]);
+    if (!partial || has(fields.person)) doc[fields.person] = cleanText(body[fields.person], 120);
+    if (!partial || has(fields.details)) doc[fields.details] = cleanText(body[fields.details], 500);
+    if (!partial || has(fields.value)) doc[fields.value] = parseAmount(body[fields.value]);
+    if (!partial || has("catagory")) {
+      if (!CATEGORIES.includes(body.catagory)) throw createHttpError(400, "ক্যাটাগরি নির্বাচন করুন");
+      doc.catagory = body.catagory;
+    }
+    if (!partial || has("type")) doc.type = cleanText(body.type, 40) || "others";
+    return doc;
+  };
+
+  return {
+    create: async (req, res, next) => {
+      try {
+        const doc = { ...pick(req.body), createdBy: req.user.email, createdAt: new Date() };
+        const result = await collection.insertOne(doc);
+        res.status(201).send(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    list: async (req, res, next) => {
+      try {
+        const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+        const filter = CATEGORIES.includes(search) ? { catagory: search } : {};
+        const result = await collection.find(filter).sort({ _id: -1 }).toArray();
+        res.status(200).send(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    getOne: async (req, res, next) => {
+      try {
+        const result = await collection.findOne({ _id: new ObjectId(req.params.id) });
+        if (!result) throw createHttpError(404, "তথ্য পাওয়া যায়নি");
+        res.status(200).send(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    update: async (req, res, next) => {
+      try {
+        const id = req.params.id || req.body?.id || req.body?._id;
+        if (!id || !ObjectId.isValid(id)) throw createHttpError(400, "অবৈধ আইডি");
+        const changes = pick(req.body, { partial: true });
+        const result = await collection.updateOne(
+          { _id: new ObjectId(id) },
+          { $set: { ...changes, updatedBy: req.user.email, updatedAt: new Date() } },
+        );
+        if (!result.matchedCount) throw createHttpError(404, "তথ্য পাওয়া যায়নি");
+        res.status(200).send(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    remove: async (req, res, next) => {
+      try {
+        const result = await collection.deleteOne({ _id: new ObjectId(req.params.id) });
+        if (!result.deletedCount) throw createHttpError(404, "তথ্য পাওয়া যায়নি");
+        res.status(200).send(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+  };
+};
+
+module.exports = { createFinanceController };

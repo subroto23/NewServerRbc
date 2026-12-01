@@ -1,3 +1,4 @@
+const { clientUrl } = require("../../secret");
 const createHttpError = require("http-errors");
 const { handleSuccess } = require("../../Services/SuccessError");
 const { NewsModel } = require("../../Dbconfig/DatabaseConfig");
@@ -7,7 +8,7 @@ const newsPostController = async (req, res, next) => {
   try {
     const email = req?.decoded?.email;
     if (!email) {
-      return;
+      return res.status(401).send({ success: false, message: "অনুমতি নেই বা তথ্য অসম্পূর্ণ" });
     }
     const { title, details, image, createdBy, metaImage } = req.body;
     const dataValues = {
@@ -26,12 +27,13 @@ const newsPostController = async (req, res, next) => {
       await sendPushNotification({
         title: title ||  `রূপসী বাংলা ক্লাবের ওয়েবসাইটে ${createdBy} পোস্ট করেছেন`,
         description: details || `পোস্টটি দেখতে ওয়েবসাইট ভিজিট করুন`,
-        deepLink: `https://rbcweb.site/post/view/${publishNews?.id}` || "",
+        deepLink: `${clientUrl}/post/view/${publishNews?.id}` || "",
         imageLink: image || metaImage || "",
       });
     } catch (error) {
       console.log(error);
-    }
+      if (typeof res !== "undefined" && res && !res.headersSent) res.status(500).send({ success: false, message: "সার্ভারে সমস্যা হয়েছে, আবার চেষ্টা করুন" });
+  }
 
     return handleSuccess(res, {
       statusCode: 200,

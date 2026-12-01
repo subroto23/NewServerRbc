@@ -1,3 +1,4 @@
+const { defaultNotificationImage } = require("../../secret");
 // const { notification } = require("../../Dbconfig/DatabaseConfig");
 // const sendSinglePushNotification = require("./singlePushNotification");
 // const banglaWeekDays = {
@@ -953,7 +954,7 @@ const sendDailyEveningWishNotification =
               deepLink: "",
 
               imageLink:
-                "https://i.ibb.co.com/7NvsPsDr/105629191-19585706509423sss1-631298054909406055-n.jpg",
+                defaultNotificationImage,
             });
 
           console.log(result);

@@ -1,0 +1,140 @@
+const path = require("path");
+const crypto = require("crypto");
+const { MongoMemoryReplSet } = require("mongodb-memory-server");
+const ROOT = path.join(__dirname, "..");
+(async () => {
+  const rs = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: "wiredTiger" } });
+  const { privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  Object.assign(process.env, {
+    MONGODB_ATLAS_URL: rs.getUri(), AUTH_ACCESS_KEY_TOKEN: "k".repeat(48), NODE_ENV: "test", CRON_SECRET: "cron123",
+    FIREBASE_SERVICE_ACCOUNT: JSON.stringify({ type: "service_account", project_id: "p", client_email: "a@p.iam.gserviceaccount.com",
+      private_key: privateKey.export({ type: "pkcs8", format: "pem" }) }),
+  });
+  const admin = require(path.join(ROOT, "src/lib/firebaseAdmin"));
+  Object.defineProperty(admin, "auth", { configurable: true, value: () => ({ verifyIdToken: async (t) => { if (!t.includes("@")) throw new Error("bad"); return { email: t, uid: t, name: t.split("@")[0] }; } }) });
+  // Safety: refuse to run against anything but the in-memory database.
+  const { mongodbUrl } = require(path.join(ROOT, "src/secret"));
+  if (mongodbUrl !== rs.getUri() || !/^mongodb:\/\/(127\.0\.0\.1|localhost)/.test(mongodbUrl)) {
+    console.error("ABORT: test is not using the in-memory database"); await rs.stop(); process.exit(1);
+  }
+  const db = require(path.join(ROOT, "src/Dbconfig/DatabaseConfig"));
+  await db.mongodbConnection();
+  const app = require(path.join(ROOT, "src/app"));
+  const server = app.listen(0); const base = `http://127.0.0.1:${server.address().port}`;
+  const call = async (method, url, body, token) => {
+    const r = await fetch(base + url, { method, headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const text = await r.text(); let data; try { data = JSON.parse(text); } catch { data = text; } return { s: r.status, data };
+  };
+  let fails = 0; const check = (name, cond, extra) => { console.log(cond ? "PASS" : "FAIL", name, cond ? "" : JSON.stringify(extra)); if (!cond) fails++; };
+
+  // Auth
+  let r = await call("POST", "/api/auth/create", { email: "x@y.z", name: "h", role: "admin" });
+  check("login without firebase token rejected", r.s === 401, r);
+  r = await call("POST", "/api/auth/create", { role: "admin" }, "boss@rbc.com"); const userTok = r.data;
+  check("login works", r.s === 200 && typeof userTok === "string", r);
+  r = await call("GET", "/api/auth/single/user", null, userTok);
+  check("role from body ignored", r.data.role === "user", r);
+  r = await call("GET", "/api/auth/user", null, userTok); check("user cannot list users", r.s === 403, r);
+  r = await call("POST", "/api/v1/earns/create-earns", { earnValue: 5 }, userTok); check("user cannot add income", r.s === 403, r);
+  r = await call("POST", "/api/v1/earns/create-earns", { earnValue: 5 }); check("anonymous cannot add income", r.s === 401, r);
+  r = await call("GET", "/api/v1/device/token"); check("device tokens private", r.s === 401, r);
+  r = await call("GET", "/api/v1/daily/wish"); check("cron needs secret", r.s === 401, r);
+  r = await call("GET", "/due/details/abc"); check("bad id -> 400", r.s === 400, r);
+  r = await call("POST", "/api/auth/create", { email: { $ne: null } }, "nope"); check("bad firebase token rejected", r.s === 401, r);
+
+  await db.authUser.updateOne({ email: "boss@rbc.com" }, { $set: { role: "admin" } });
+  const adminTok = userTok; // same token: role is read from the DB on every request
+  r = await call("GET", "/api/auth/user", null, adminTok); check("promoted admin works immediately", r.s === 200, r);
+  const forged = require("jsonwebtoken").sign({ email: "boss@rbc.com", role: "admin" }, "wrong");
+  r = await call("GET", "/api/auth/user", null, forged); check("forged token rejected", r.s === 401, r);
+
+  // Dues ledger
+  // Sensitive reads need the right role
+  r = await call("GET", "/due/details"); check("dues list needs login", r.s === 401, r);
+  r = await call("GET", "/api/v1/village-people"); check("villager list needs login", r.s === 401, r);
+  r = await call("GET", "/api/v1/pdv-csv-generate/pdf"); check("accounts PDF needs login", r.s === 401, r);
+  { const plain = (await call("POST", "/api/auth/create", {}, "plain@rbc.com")).data;
+    r = await call("GET", "/api/v1/pdv-csv-generate/pdf", null, plain); check("accounts PDF admin only", r.s === 403, r);
+    r = await call("GET", "/api/v1/village-people", null, plain); check("villager list members only", r.s === 403, r); }
+  r = await call("GET", "/api/v1/village-people", null, adminTok); check("admin reads villagers", r.s === 200, r);
+  { const plain = (await call("POST", "/api/auth/create", {}, "plain@rbc.com")).data;
+    r = await call("GET", "/api/month/cada/admin", null, plain); check("everyone's dues admin only", r.s === 403, r); }
+  r = await call("GET", "/api/month/cada/admin", null, adminTok); check("admin reads everyone's dues", r.s === 200, r);
+
+  // Generated documents (notices / receipts / reports, stored as text)
+  r = await call("POST", "/api/v1/documents", { type: "notice", title: "x" }); check("documents need login", r.s === 401, r);
+  r = await call("POST", "/api/v1/documents", { type: "virus", title: "x" }, adminTok); check("documents reject unknown type", r.s === 400, r);
+  r = await call("POST", "/api/v1/documents", { type: "payslip", number: "123", title: "টাকার রশিদ — রহিম", summary: "মোট ৫০০", data: { rows: [{ label: "মাসিক চাঁদা", paid: 500 }], $where: "bad" } }, adminTok);
+  const docId = r.data?.payload?._id;
+  check("document saved with creator", r.s === 201 && r.data.payload.createdBy.email === "boss@rbc.com" && !("$where" in r.data.payload.data), r);
+  r = await call("GET", "/api/v1/documents?type=payslip&q=রহিম", null, adminTok);
+  check("document list + search + counts", r.s === 200 && r.data.payload.total === 1 && r.data.payload.counts.payslip === 1 && !("html" in r.data.payload.items[0]), r);
+  r = await call("GET", `/api/v1/documents/${docId}`, null, adminTok); check("document detail", r.s === 200 && r.data.payload.number === "123", r);
+  r = await call("GET", "/api/v1/documents/not-an-id", null, adminTok); check("document bad id -> 400", r.s === 400, r);
+  r = await call("DELETE", `/api/v1/documents/${docId}`, null, adminTok); check("document delete", r.s === 200, r);
+  // Monthly subscription for a member without a record must answer, not hang
+  r = await call("GET", "/api/month/cada/", null, adminTok); check("month cada without record -> empty history", r.s === 200 && Array.isArray(r.data.payment) && r.data.payment.length === 0 && r.data.monthCount === 0, r);
+
+  // Monthly subscription: the response says which months the payment covered
+  r = await call("POST", "/api/month/cada/create", { email: "boss@rbc.com", pay: 0, discount: 0, perValue: 50 }, adminTok); check("month cada needs months", r.s === 400, r);
+  r = await call("POST", "/api/month/cada/create", { email: "nobody@x.y", pay: 1, perValue: 50 }, adminTok); check("month cada unknown member -> 404", r.s === 404, r);
+  r = await call("POST", "/api/month/cada/create", { email: "boss@rbc.com", pay: 3, perValue: 50 }, adminTok);
+  const p1 = r.data?.period;
+  check("month cada returns paid period", r.s === 200 && r.data.paidMonths === 3 && r.data.amount === 150 && p1 && p1.from.year >= 2015, r);
+  r = await call("POST", "/api/month/cada/create", { email: "boss@rbc.com", pay: 2, perValue: 50 }, adminTok);
+  const p2 = r.data?.period;
+  const next = (m) => (m.month === 12 ? { year: m.year + 1, month: 1 } : { year: m.year, month: m.month + 1 });
+  r = await call("GET", "/api/month/cada/", null, adminTok); check("own due count returned", r.s === 200 && Number.isInteger(r.data.monthCount), r);
+  check("second payment continues after the first", r.s === 200 && JSON.stringify(p2.from) === JSON.stringify(next(p1.to)), { p1, p2 });
+
+  r = await call("POST", "/due/details/create", { name: "রহিম", source: "ধার", fixedTk: "১০০০" }, adminTok);
+  check("create due (bangla digits)", r.s === 201, r); const dueId = r.data.payload.insertedId;
+  r = await call("POST", `/due/details/${dueId}/transactions`, { type: "deposit", amount: 300 }, adminTok); check("deposit", r.s === 201, r);
+  const depId = r.data.payload._id;
+  r = await call("POST", `/due/details/${dueId}/transactions`, { type: "give", amount: 200, note: "আবার নিলো" }, adminTok); check("give", r.s === 201, r);
+  r = await call("POST", `/due/details/${dueId}/transactions`, { type: "withdraw", amount: 9999 }, adminTok); check("over-withdraw blocked", r.s === 400, r);
+  r = await call("POST", `/due/details/${dueId}/transactions`, { type: "withdraw", amount: 100 }, adminTok); check("withdraw", r.s === 201, r);
+  const wId = r.data.payload._id;
+  r = await call("POST", `/due/details/${dueId}/transactions/${wId}/reverse`, {}, adminTok); check("reverse", r.s === 201, r);
+  r = await call("POST", `/due/details/${dueId}/transactions/${wId}/reverse`, {}, adminTok); check("double reverse blocked", r.s === 409, r);
+  r = await call("GET", `/due/details/${dueId}`, null, adminTok);
+  const d = r.data.payload.dataValue; check("due balance 1200/300", d.fixedTk === 1200 && d.paidTk === 300 && d.remaining === 900, d);
+  r = await call("GET", `/due/details/${dueId}/transactions`, null, adminTok);
+  check("history kept", r.data.payload.history.length === 5, r.data.payload.history.map((h) => h.type));
+  r = await call("PUT", `/due/details/update/${dueId}`, { paidTk: Number(d.paidTk) + 50 }, adminTok); check("legacy update -> ledger", r.s === 201, r);
+
+  // Cada -> income
+  r = await call("POST", "/cada/details/create", { name: "সুনীল দাস", fixedTk: 500, paidTk: 0 }, adminTok); check("create cada", r.s === 201, r);
+  const cadaId = r.data.payload.insertedId;
+  r = await call("POST", `/cada/details/${cadaId}/payments`, { amount: 200, note: "প্রথম কিস্তি" }, adminTok); check("cada payment", r.s === 201 && r.data.payload.earnId, r);
+  r = await call("PATCH", `/cada/details/update/${cadaId}`, { name: "সুনীল দাস", fixedTk: 500, payTk: 100 }, adminTok); check("legacy cada update", r.s === 201, r);
+  r = await call("PATCH", `/cada/details/update/${cadaId}`, { payTk: 50, addToIncome: false }, adminTok); check("manual fallback (no income)", r.s === 201 && !r.data.payload.payment.earnId, r);
+  const cada = await db.Cada.findOne({ _id: new (require("mongodb").ObjectId)(cadaId) });
+  check("cada paid total 350", cada.paidTk === 350, cada);
+  const earns = await db.earnsCollection.find({ source: "cada" }).toArray();
+  check("2 income rows with name", earns.length === 2 && earns.every((e) => e.senderName === "সুনীল দাস"), earns);
+  r = await call("POST", `/cada/details/${cadaId}/payments`, { amount: "abc" }, adminTok); check("invalid amount rejected", r.s === 400, r);
+
+  // Atomicity: make the earn insert fail and check the chanda total is unchanged.
+  await db.client.db("rbcDatabase").command({ collMod: "earns", validator: { earnValue: { $type: "string" } }, validationAction: "error" });
+  r = await call("POST", `/cada/details/${cadaId}/payments`, { amount: 10 }, adminTok); check("failed income write -> error", r.s >= 400, r);
+  const after = await db.Cada.findOne({ _id: cada._id }); check("both-or-none: chanda unchanged", after.paidTk === 350, after);
+
+  // Mass assignment / operator injection
+  await db.client.db("rbcDatabase").command({ collMod: "earns", validator: {} });
+  r = await call("POST", "/api/v1/earns/create-earns", { earnDate: "2026-01-01", senderName: "a", earnValue: 5, catagory: "rbc", type: "cada", isAdmin: true, $where: "1" }, adminTok);
+  const e = await db.earnsCollection.findOne({ _id: new (require("mongodb").ObjectId)(r.data.insertedId) });
+  check("extra fields dropped", r.s === 201 && e && !("isAdmin" in e), e);
+  r = await call("POST", "/api/v1/spends/create-spends", { spendDate: "2026-01-01", spenderName: "a", spendDetails: "x", spendValue: 50, catagory: "bank", type: "bank" }, adminTok);
+  check("spend bank category allowed", r.s === 201, r);
+  r = await call("GET", "/api/v1/spends?search=bank"); check("spend bank filter", r.s === 200 && r.data.length === 1, r.data);
+  r = await call("GET", "/api/v1/earns?search=rbc"); check("earn list", r.s === 200 && Array.isArray(r.data), r);
+  r = await call("DELETE", `/api/v1/earns/${e._id}`, null, adminTok); check("earn delete /:id", r.s === 200, r);
+
+  r = await call("POST", "/api/v1/push/broadcast", { title: "x" }); check("broadcast needs login", r.s === 401, r);
+  r = await call("POST", "/api/v1/uploads/image", { image: "aGVsbG8=" }, adminTok); check("upload rejects non-image / no key", r.s === 503 || r.s === 400, r);
+  r = await call("GET", "/api/v1/daily/wish?key=wrong"); check("wrong cron key", r.s === 401, r);
+  r = await call("GET", "/nope"); check("404 json", r.s === 404, r);
+  console.log(fails ? `${fails} FAILED` : "ALL PASSED");
+  server.close(); await db.client.close(); await rs.stop(); process.exit(fails ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

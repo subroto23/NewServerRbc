@@ -1,39 +1,42 @@
+const createHttpError = require("http-errors");
 const { Cada } = require("../../Dbconfig/DatabaseConfig");
 const { handleSuccess } = require("../../Services/SuccessError");
-const sendPushNotification = require("../Notification/pushNotification");
+const { parseAmount, cleanText } = require("../../lib/money");
+const { recordPayment, notify, readPaymentInput } = require("./cadaLedger");
 
 const cadaPostController = async (req, res, next) => {
   try {
-    const email = req?.decoded?.email;
-    if (!email) {
-      return;
-    }
-    const { name, fixedTk, paidTk } = req.body;
-    const bodyDatas = {
+    const name = cleanText(req.body?.name, 120);
+    if (!name) throw createHttpError(400, "নাম লিখুন");
+    const fixedTk = parseAmount(req.body.fixedTk, { allowZero: true, field: "ধার্যকৃত টাকা" });
+    const initialPaid = parseAmount(req.body.paidTk ?? 0, { allowZero: true, field: "প্রদানকৃত টাকা" });
+
+    const { insertedId } = await Cada.insertOne({
       name,
       fixedTk,
-      paidTk,
-    };
-    const postData = await Cada.insertOne(bodyDatas);
-    
-    //send notification
-    try {
-      await sendPushNotification({
-        title: `${name} পূজার প্রণামী প্রদান করেছেন`,
-        description: `${paidTk} টাকা প্রদান করেছেন। পূজা কমিটির পক্ষ থেকে ধন্যবাদ`,
-        deepLink: "rbc://meeting",
-      });
-    } catch (error) {
-      console.log(error);
-    }
-    return handleSuccess(res, {
-      statusCode: 200,
-      message: "আবেদনটি সফল হয়েছে",
-      payload: {},
+      paidTk: 0,
+      createdAt: new Date(),
+      createdBy: req.user.email,
     });
+
+    if (initialPaid > 0) {
+      try {
+        await recordPayment({
+          ...readPaymentInput({ ...req.body, amount: initialPaid }),
+          cadaId: insertedId,
+          user: req.user,
+        });
+      } catch (error) {
+        await Cada.deleteOne({ _id: insertedId });
+        throw error;
+      }
+      notify(name, initialPaid);
+    }
+
+    return handleSuccess(res, { statusCode: 201, message: "আবেদনটি সফল হয়েছে", payload: { insertedId } });
   } catch (error) {
-    console.log(error.message);
     next(error);
   }
 };
+
 module.exports = cadaPostController;

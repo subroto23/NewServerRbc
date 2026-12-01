@@ -1,15 +1,15 @@
 const { authUser } = require("../../Dbconfig/DatabaseConfig");
 
-const UsergetController = async (req, res) => {
+const UsergetController = async (req, res, next) => {
   try {
-    const email = req?.decoded?.email;
-    if (!email) {
-      return res.send("Invalid");
-    }
-    const result = await authUser.find().toArray();
-    res.status(200).send(result.reverse());
+    const users = await authUser
+      .find({}, { projection: { uid: 0 } })
+      .sort({ _id: -1 })
+      .toArray();
+    res.status(200).send(users);
   } catch (error) {
-    console.log(error);
+    next(error);
   }
 };
+
 module.exports = UsergetController;

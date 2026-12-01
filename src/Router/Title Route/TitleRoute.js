@@ -4,14 +4,18 @@ const titleGetController = require("../../Controller/TitleController/TitleGetCon
 const titleGetByIdController = require("../../Controller/TitleController/TitleIdBasedSearch");
 const titleUpdateController = require("../../Controller/TitleController/TitleUpdateController");
 const titleDeleteController = require("../../Controller/TitleController/TitleDeleteController");
-const VerifyToken = require("../../../Middleware/verifyToken");
-const TittleRoute = express.Router();
+const requireRole = require("../../../Middleware/requireRole");
+const validateObjectId = require("../../../Middleware/validateObjectId");
+const { ACCESS } = require("../../lib/roles");
 
-//title/heading
+const TittleRoute = express.Router();
+TittleRoute.param("id", validateObjectId);
+const admin = requireRole(ACCESS.admin);
+
 TittleRoute.get("/", titleGetController);
-TittleRoute.get("/:id", VerifyToken, titleGetByIdController);
-TittleRoute.post("/create", VerifyToken, titlePostController);
-TittleRoute.put("/update/:id", VerifyToken, titleUpdateController);
-TittleRoute.delete("/:id", VerifyToken, titleDeleteController);
+TittleRoute.get("/:id", admin, titleGetByIdController);
+TittleRoute.post("/create", admin, titlePostController);
+TittleRoute.put("/update/:id", admin, titleUpdateController);
+TittleRoute.delete("/:id", admin, titleDeleteController);
 
 module.exports = TittleRoute;

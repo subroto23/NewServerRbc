@@ -1,3 +1,4 @@
+const { clientUrl } = require("../secret");
 const nodemailer = require("nodemailer");
 const { smtpPasswordLatest, userEmail } = require("../secret");
 
@@ -90,7 +91,7 @@ const sendingMail = async (payload, receiverEmail) => {
         <p>প্রিয়,</p>
         <p>আপনার অবগতির জন্য জানানো যাচ্ছে যে,রূপসী বাংলা ক্লাবের ওয়েবসাইটের মাধ্যমে ঘরে বসেই যেকোনো তথ্য আপনি জানতে পারবেন।</p>
            <p>রূপসী বাংলা ক্লাবের ওয়েবসাইটে প্রবেশ করে জানতে পারবেন বিগত সালের পূজা বাবদ আয়/ব্যায় , আপনার পূজার চাঁদা,সামনে কি অনুষ্ঠান আসিতেছে তার দিনক্ষন সহ আরো অনেক কিছু।</p>
-        <p>এখনি ঘুরে আসুন আমাদের ওয়েবসাইটে<br><a target="_blank" href="https://rbcweb.vercel.app">এখানে চাপ দিন</a></p>
+        <p>এখনি ঘুরে আসুন আমাদের ওয়েবসাইটে<br><a target="_blank" href="${clientUrl}">এখানে চাপ দিন</a></p>
       </td>
     </tr>
 

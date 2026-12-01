@@ -4,13 +4,22 @@ const cadaGetController = require("../../Controller/Cada/CadaGetController");
 const CadaUpdateController = require("../../Controller/Cada/CadaUpdateController");
 const cadaGetByIdController = require("../../Controller/Cada/cadaGetByIdController");
 const cadaDeleteById = require("../../Controller/Cada/CadaDeleteById");
-const VerifyToken = require("../../../Middleware/verifyToken");
+const ledger = require("../../Controller/Cada/cadaLedger");
+const requireRole = require("../../../Middleware/requireRole");
+const validateObjectId = require("../../../Middleware/validateObjectId");
+const { writeLimiter } = require("../../../Middleware/security");
+const { ACCESS } = require("../../lib/roles");
+
 const CadaRoute = express.Router();
+CadaRoute.param("id", validateObjectId);
+const managers = requireRole(ACCESS.cadaManagers);
 
 CadaRoute.get("/", cadaGetController);
-CadaRoute.get("/:id", VerifyToken, cadaGetByIdController);
-CadaRoute.post("/create", VerifyToken, cadaPostController);
-CadaRoute.patch("/update/:id", VerifyToken, CadaUpdateController);
-CadaRoute.delete("/:id", VerifyToken, cadaDeleteById);
+CadaRoute.get("/:id", managers, cadaGetByIdController);
+CadaRoute.get("/:id/payments", managers, ledger.listPayments);
+CadaRoute.post("/create", managers, writeLimiter, cadaPostController);
+CadaRoute.post("/:id/payments", managers, writeLimiter, ledger.addPayment);
+CadaRoute.patch("/update/:id", managers, writeLimiter, CadaUpdateController);
+CadaRoute.delete("/:id", requireRole(ACCESS.admin), cadaDeleteById);
 
 module.exports = CadaRoute;

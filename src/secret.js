@@ -31,7 +31,7 @@ const clientUrl = stripSlash(process.env.CLIENT_WEBSITE_ADDRESS || "https://rbcw
 
 const allowedOrigins = (
   process.env.CORS_ORIGINS ||
-  "http://localhost:3000,https://rbcweb.vercel.app,https://rbcweb.site,https://www.rbcweb.site"
+  "http://localhost:3000,https://rbcweb.vercel.app,https://rbcweb.site,https://www.rbcweb.site,https://rbc-server.vercel.app"
 )
   .split(",")
   .map((origin) => origin.trim().replace(/\/+$/, ""))

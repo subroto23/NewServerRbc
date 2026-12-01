@@ -133,3 +133,4 @@ firebase-adminsdk.json
 firebase-adminsdk*.json
 firebase-adminsdk.json
 .env
+.env*

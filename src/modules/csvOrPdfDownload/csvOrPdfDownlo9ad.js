@@ -2,7 +2,17 @@ const {
   earnsCollection,
   spendCollection,
 } = require("../../Dbconfig/DatabaseConfig");
-const PDFDocument = require("pdfkit");
+// pdfkit is loaded only when a PDF is requested. On newer Node versions its
+// ESM dependency (fontkit) cannot be require()d at startup, which used to
+// crash the whole server; import() works everywhere.
+const loadPdfKit = async () => {
+  try {
+    return require("pdfkit");
+  } catch {
+    const mod = await import("pdfkit");
+    return mod.default || mod;
+  }
+};
 const moment = require("moment");
 const path = require("path");
 
@@ -14,7 +24,7 @@ const getAllEarnPdfGenerator = async (req, res) => {
     const earnings = result.reverse();
     const spending = spendResult.reverse();
 
-    const PDFDocument = require("pdfkit");
+    const PDFDocument = await loadPdfKit();
     const path = require("path");
 
     const doc = new PDFDocument({

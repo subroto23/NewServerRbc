@@ -61,6 +61,27 @@ const ROOT = path.join(__dirname, "..");
     r = await call("GET", "/api/month/cada/admin", null, plain); check("everyone's dues admin only", r.s === 403, r); }
   r = await call("GET", "/api/month/cada/admin", null, adminTok); check("admin reads everyone's dues", r.s === 200, r);
 
+  // Editing a post changes that post only (and keeps a new picture)
+  await call("POST", "/api/news/create", { title: "প্রথম", details: "<p>১</p>", image: "https://i.ibb.co/a.jpg" }, adminTok);
+  await call("POST", "/api/news/create", { title: "দ্বিতীয়", details: "<p>২</p>", image: "https://i.ibb.co/b.jpg" }, adminTok);
+  { const list = (await call("GET", "/api/news/view")).data?.payload?.allNews || [];
+    const first = list.find((n) => n.title === "প্রথম"); const second = list.find((n) => n.title === "দ্বিতীয়");
+    r = await call("PUT", `/api/news/update/${second._id}`, { title: "দ্বিতীয় (আপডেট)", details: "<p>নতুন</p>", image: "https://i.ibb.co/c.jpg" }, adminTok);
+    check("news update ok", r.s < 300, r);
+    const s2 = (await call("GET", `/api/news/${second._id}`)).data?.payload?.newsDetails;
+    const f2 = (await call("GET", `/api/news/${first._id}`)).data?.payload?.newsDetails;
+    check("updated the chosen post (title, image, updatedAt)", s2.title === "দ্বিতীয় (আপডেট)" && s2.image === "https://i.ibb.co/c.jpg" && !!s2.updatedAt, s2);
+    check("other post untouched", f2.title === "প্রথম" && f2.image === "https://i.ibb.co/a.jpg", f2); }
+
+  // Puja and finance data are not public
+  for (const url of ["/cada/details", "/puja/parbon", "/api/v1/earns", "/api/v1/spends"]) {
+    r = await call("GET", url); check(`${url} needs login`, r.s === 401, r);
+  }
+  { const plain = (await call("POST", "/api/auth/create", {}, "plain@rbc.com")).data;
+    r = await call("GET", "/api/v1/earns", null, plain); check("plain user cannot read income", r.s === 403, r);
+    r = await call("GET", "/puja/parbon", null, plain); check("plain user cannot read puja accounts", r.s === 403, r); }
+  r = await call("GET", "/puja/parbon", null, adminTok); check("admin reads puja accounts", r.s === 200, r);
+
   // Generated documents (notices / receipts / reports, stored as text)
   r = await call("POST", "/api/v1/documents", { type: "notice", title: "x" }); check("documents need login", r.s === 401, r);
   r = await call("POST", "/api/v1/documents", { type: "virus", title: "x" }, adminTok); check("documents reject unknown type", r.s === 400, r);
@@ -71,7 +92,8 @@ const ROOT = path.join(__dirname, "..");
   check("document list + search + counts", r.s === 200 && r.data.payload.total === 1 && r.data.payload.counts.payslip === 1 && !("html" in r.data.payload.items[0]), r);
   r = await call("GET", `/api/v1/documents/${docId}`, null, adminTok); check("document detail", r.s === 200 && r.data.payload.number === "123", r);
   r = await call("GET", "/api/v1/documents/not-an-id", null, adminTok); check("document bad id -> 400", r.s === 400, r);
-  r = await call("DELETE", `/api/v1/documents/${docId}`, null, adminTok); check("document delete", r.s === 200, r);
+  r = await call("DELETE", `/api/v1/documents/${docId}`, null, adminTok); check("documents cannot be deleted", r.s === 404 || r.s === 405, r);
+  r = await call("GET", `/api/v1/documents/${docId}`, null, adminTok); check("document still there after delete attempt", r.s === 200, r);
   // Monthly subscription for a member without a record must answer, not hang
   r = await call("GET", "/api/month/cada/", null, adminTok); check("month cada without record -> empty history", r.s === 200 && Array.isArray(r.data.payment) && r.data.payment.length === 0 && r.data.monthCount === 0, r);
 
@@ -127,12 +149,22 @@ const ROOT = path.join(__dirname, "..");
   check("extra fields dropped", r.s === 201 && e && !("isAdmin" in e), e);
   r = await call("POST", "/api/v1/spends/create-spends", { spendDate: "2026-01-01", spenderName: "a", spendDetails: "x", spendValue: 50, catagory: "bank", type: "bank" }, adminTok);
   check("spend bank category allowed", r.s === 201, r);
-  r = await call("GET", "/api/v1/spends?search=bank"); check("spend bank filter", r.s === 200 && r.data.length === 1, r.data);
-  r = await call("GET", "/api/v1/earns?search=rbc"); check("earn list", r.s === 200 && Array.isArray(r.data), r);
+  r = await call("GET", "/api/v1/spends?search=bank", null, adminTok); check("spend bank filter", r.s === 200 && r.data.length === 1, r.data);
+  r = await call("GET", "/api/v1/earns?search=rbc", null, adminTok); check("earn list", r.s === 200 && Array.isArray(r.data), r);
   r = await call("DELETE", `/api/v1/earns/${e._id}`, null, adminTok); check("earn delete /:id", r.s === 200, r);
 
   r = await call("POST", "/api/v1/push/broadcast", { title: "x" }); check("broadcast needs login", r.s === 401, r);
-  r = await call("POST", "/api/v1/uploads/image", { image: "aGVsbG8=" }, adminTok); check("upload rejects non-image / no key", r.s === 503 || r.s === 400, r);
+  r = await call("POST", "/api/v1/uploads/image", { image: "aGVsbG8=" }, adminTok); check("upload rejects non-image", r.s === 400, r);
+  // Without a working imgbb key the image is kept in MongoDB and served by the API.
+  { const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    r = await call("POST", "/api/v1/uploads/image", { image: `data:image/png;base64,${png}` }, adminTok);
+    check("upload falls back to database", r.s === 201 && r.data.storage === "database" && /\/api\/v1\/uploads\/image\/[a-f0-9]{24}$/.test(r.data.url), r);
+    const path = new URL(r.data.url).pathname;
+    const img = await fetch(base + path);
+    const bytes = Buffer.from(await img.arrayBuffer());
+    check("stored image is served back", img.status === 200 && img.headers.get("content-type") === "image/png" && bytes.equals(Buffer.from(png, "base64")) && /immutable/.test(img.headers.get("cache-control")), { status: img.status });
+    r = await call("POST", "/api/v1/uploads/image", { image: `data:image/png;base64,${png}` }); check("upload needs login", r.s === 401, r);
+    const missing = await fetch(base + "/api/v1/uploads/image/aaaaaaaaaaaaaaaaaaaaaaaa"); check("unknown image -> 404", missing.status === 404, { s: missing.status }); }
   r = await call("GET", "/api/v1/daily/wish?key=wrong"); check("wrong cron key", r.s === 401, r);
   r = await call("GET", "/nope"); check("404 json", r.s === 404, r);
   console.log(fails ? `${fails} FAILED` : "ALL PASSED");

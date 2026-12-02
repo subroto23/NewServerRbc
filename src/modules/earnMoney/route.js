@@ -8,9 +8,11 @@ const { ACCESS } = require("../../lib/roles");
 const earnRoutes = express.Router();
 earnRoutes.param("id", validateObjectId);
 const admin = requireRole(ACCESS.admin);
+// Club finances are not public: members (admin, moderator, rbc) only.
+const members = requireRole(ACCESS.members);
 
-earnRoutes.get("/", c.getAllEarnController);
-earnRoutes.get("/:id", c.getSingleEarnController);
+earnRoutes.get("/", members, c.getAllEarnController);
+earnRoutes.get("/:id", members, c.getSingleEarnController);
 earnRoutes.post("/create-earns", admin, writeLimiter, c.createEarnController);
 earnRoutes.patch("/update", admin, writeLimiter, c.updateEarnController);
 earnRoutes.patch("/update/:id", admin, writeLimiter, c.updateEarnController);

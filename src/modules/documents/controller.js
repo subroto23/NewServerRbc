@@ -84,16 +84,4 @@ const getDocument = async (req, res, next) => {
   }
 };
 
-/** DELETE /api/v1/documents/:id */
-const deleteDocument = async (req, res, next) => {
-  try {
-    if (!ObjectId.isValid(req.params.id)) throw createHttpError(400, "ভুল আইডি");
-    const result = await generatedDocuments.deleteOne({ _id: new ObjectId(req.params.id) });
-    if (!result.deletedCount) throw createHttpError(404, "ডকুমেন্টটি পাওয়া যায়নি");
-    return res.status(200).send({ success: true });
-  } catch (error) {
-    next(error);
-  }
-};
-
-module.exports = { createDocument, listDocuments, getDocument, deleteDocument };
+module.exports = { createDocument, listDocuments, getDocument };

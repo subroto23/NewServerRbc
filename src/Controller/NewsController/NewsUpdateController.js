@@ -4,14 +4,21 @@ const { NewsModel } = require("../../Dbconfig/DatabaseConfig");
 
 const newsUpdateController = async (req, res, next) => {
   try {
-    const { title, details } = req?.body;
+    const { title, details, image, metaImage } = req?.body || {};
     const email = req?.decoded?.email;
     if (!email) {
       return res.status(401).send({ success: false, message: "অনুমতি নেই বা তথ্য অসম্পূর্ণ" });
     }
     const id = req?.params?.id;
     const filter = { _id: new ObjectId(id) };
-    const update = { $set: { title, details } };
+    const isUrl = (v) => typeof v === "string" && /^https?:\/\//.test(v);
+    const fields = { updatedAt: new Date() };
+    if (typeof title === "string" && title.trim()) fields.title = title.trim();
+    if (typeof details === "string") fields.details = details;
+    // A new picture chosen in the editor (it used to be dropped silently).
+    if (isUrl(image)) fields.image = image;
+    if (isUrl(metaImage)) fields.metaImage = metaImage;
+    const update = { $set: fields };
     const options = { new: true };
     const Updated = await NewsModel.updateOne(filter, update, options);
     return handleSuccess(res, {

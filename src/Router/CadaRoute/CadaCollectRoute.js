@@ -14,7 +14,8 @@ const CadaRoute = express.Router();
 CadaRoute.param("id", validateObjectId);
 const managers = requireRole(ACCESS.cadaManagers);
 
-CadaRoute.get("/", cadaGetController);
+// Puja contributions are not public: signed-in contributors only.
+CadaRoute.get("/", requireRole(ACCESS.contributors), cadaGetController);
 CadaRoute.get("/:id", managers, cadaGetByIdController);
 CadaRoute.get("/:id/payments", managers, ledger.listPayments);
 CadaRoute.post("/create", managers, writeLimiter, cadaPostController);

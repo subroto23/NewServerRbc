@@ -2,6 +2,7 @@ const jwt = require("jsonwebtoken");
 const createHttpError = require("http-errors");
 const { authAccessKey } = require("../src/secret");
 const { authUser } = require("../src/Dbconfig/DatabaseConfig");
+const { effectivePermissions } = require("../src/lib/access");
 
 const TOKEN_ISSUER = "rbc-server";
 
@@ -36,7 +37,7 @@ const VerifyToken = async (req, res, next) => {
 
     const account = await authUser.findOne(
       { email: claims.email },
-      { projection: { email: 1, name: 1, role: 1, disabled: 1 } },
+      { projection: { email: 1, name: 1, role: 1, disabled: 1, extraRoles: 1, permissions: 1 } },
     );
     if (!account || account.disabled) {
       throw createHttpError(401, "অ্যাকাউন্টটি পাওয়া যায়নি");
@@ -47,6 +48,8 @@ const VerifyToken = async (req, res, next) => {
       email: account.email,
       name: account.name,
       role: account.role || "user",
+      // Extra access granted by the super admin (custom roles + direct grants).
+      permissions: account.role === "admin" ? [] : await effectivePermissions(account),
     };
     // Older controllers read req.decoded; keep it in sync with the database.
     req.decoded = { email: account.email, name: account.name, role: req.user.role };

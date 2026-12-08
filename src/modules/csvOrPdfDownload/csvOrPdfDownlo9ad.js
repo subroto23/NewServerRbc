@@ -108,16 +108,24 @@ const getAllEarnPdfGenerator = async (req, res) => {
       }
     };
 
-    const drawTypeBasedEarningsPages = () => {
-      const types = {
-        cada: "মাসিক চাঁদা থেকে আয়ঃ",
-        dhak: "ঢাকের দক্ষিণা থেকে আয়ঃ",
-        extraPujaMoney: "অতিরিক্ত অর্থ (বিভিন্ন পূজার) থেকে আয়ঃ",
-        jomi: "জমি লিজ বাবদ আয়ঃ",
-        others: "অন্যান্যভাবে আয়ঃ",
+    // নির্দিষ্ট ধরনগুলো আগে, তারপর হাতে লেখা নতুন ধরনগুলো (যেমন "দান বাক্স")
+    const earnTypeTitles = () => {
+      const fixed = {
+        cada: "মাসিক চাঁদা থেকে আয়ঃ",
+        dhak: "ঢাকের দক্ষিণা থেকে আয়ঃ",
+        extraPujaMoney: "অতিরিক্ত অর্থ (বিভিন্ন পূজার) থেকে আয়ঃ",
+        jomi: "জমি লিজ বাবদ আয়ঃ",
       };
+      const custom = {};
+      earnings.forEach((e) => {
+        const t = typeof e.type === "string" ? e.type.trim() : "";
+        if (t && !(t in fixed) && t !== "others" && t !== "pujaCada") custom[t] = `${t} থেকে আয়ঃ`;
+      });
+      return { ...fixed, ...custom, others: "অন্যান্যভাবে আয়ঃ" };
+    };
 
-      for (const [type, title] of Object.entries(types)) {
+    const drawTypeBasedEarningsPages = () => {
+      for (const [type, title] of Object.entries(earnTypeTitles())) {
         const entries = earnings.filter((e) => e.type === type);
         if (!entries.length) continue;
 
@@ -162,14 +170,7 @@ const getAllEarnPdfGenerator = async (req, res) => {
     };
 
     const specificEarnValue = () => {
-      const types = {
-        cada: "মাসিক চাঁদা থেকে আয়ঃ",
-        dhak: "ঢাকের দক্ষিণা থেকে আয়ঃ",
-        extraPujaMoney: "অতিরিক্ত অর্থ (বিভিন্ন পূজার) থেকে আয়ঃ",
-        jomi: "জমি লিজ বাবদ আয়ঃ",
-        others: "অন্যান্যভাবে আয়ঃ",
-      };
-      for (const [type, title] of Object.entries(types)) {
+      for (const [type, title] of Object.entries(earnTypeTitles())) {
         const entries = earnings.filter((e) => e.type === type);
         if (!entries.length) continue;
 

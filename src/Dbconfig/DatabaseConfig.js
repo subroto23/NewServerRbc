@@ -41,6 +41,8 @@ const googleMeetLink = client.db("googleMeetLink").collection("googleMeetLink");
 const villagePeople = client.db("villagePeople").collection("villagePeople");
 const dueTransactions = client.db("rbcDatabase").collection("dueTransactions");
 const cadaPayments = client.db("rbcDatabase").collection("cadaPayments");
+// এক একটি পূজার প্রণামীর তালিকা (যেমন "দুর্গা পূজা ২০২৬"); প্রতিটি প্রণামী একটি তালিকার অংশ
+const pronamiCampaigns = client.db("rbcDatabase").collection("pronamiCampaigns");
 // Notices, payslips and reports generated from the dashboard, stored as text.
 const generatedDocuments = client.db("rbcDatabase").collection("generatedDocuments");
 // Custom roles (e.g. "ম্যানেজার") with the permissions they grant.
@@ -52,6 +54,8 @@ async function ensureIndexes() {
   await Promise.all([
     dueTransactions.createIndex({ dueId: 1, createdAt: -1 }),
     cadaPayments.createIndex({ cadaId: 1, createdAt: -1 }),
+    Cada.createIndex({ campaignId: 1, name: 1 }),
+    pronamiCampaigns.createIndex({ year: -1, createdAt: -1 }),
     earnsCollection.createIndex({ paymentId: 1 }, { sparse: true }),
     generatedDocuments.createIndex({ type: 1, createdAt: -1 }),
     auditLogs.createIndex({ at: -1 }),
@@ -69,6 +73,7 @@ module.exports = {
   generatedDocuments,
   dueTransactions,
   cadaPayments,
+  pronamiCampaigns,
   userSchemaModel,
   monthcada,
   Cada,

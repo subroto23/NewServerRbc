@@ -19,6 +19,9 @@ const recordPayment = async ({ cadaId, amount, note, date, addToIncome, category
     await session.withTransaction(async () => {
       const cada = await Cada.findOne({ _id: cadaId }, { session });
       if (!cada) throw createHttpError(404, "চাঁদার তথ্য পাওয়া যায়নি");
+      const { pronamiCampaigns } = require("../../Dbconfig/DatabaseConfig");
+      const camp = cada.campaignId ? await pronamiCampaigns.findOne({ _id: cada.campaignId }, { session, projection: { name: 1, year: 1 } }) : null;
+      const label = camp ? `${require("./campaigns").titleOf(camp)} প্রণামী` : "পূজার চাঁদা";
 
       const paidBefore = toNumber(cada.paidTk);
       const paidAfter = round2(paidBefore + amount);
@@ -33,7 +36,7 @@ const recordPayment = async ({ cadaId, amount, note, date, addToIncome, category
           {
             earnDate: date,
             senderName: cada.name,
-            earnDetails: note ? `পূজার চাঁদা - ${note}` : "পূজার চাঁদা",
+            earnDetails: note ? `${label} - ${note}` : label,
             earnValue: amount,
             catagory: category,
             type: "pujaCada",
@@ -79,14 +82,18 @@ const readPaymentInput = (body = {}) => ({
   amount: parseAmount(body.amount),
   note: cleanText(body.note),
   date: isoDate(body.date),
-  addToIncome: body.addToIncome !== false && body.addToIncome !== "false",
+  // প্রণামী আলাদা হিসাব: আয়ের টেবিলে কখনো যোগ হয় না
+  addToIncome: false,
   category: EARN_CATEGORIES.includes(body.category) ? body.category : "village",
 });
 
 const addPayment = async (req, res, next) => {
   try {
     const input = readPaymentInput(req.body);
-    const payment = await recordPayment({ ...input, cadaId: new ObjectId(req.params.id), user: req.user });
+    const cadaId = new ObjectId(req.params.id);
+    const cada = await Cada.findOne({ _id: cadaId }, { projection: { campaignId: 1 } });
+    if (cada) await require("./campaigns").assertOpen(cada.campaignId);
+    const payment = await recordPayment({ ...input, cadaId, user: req.user });
     notify(payment.name, payment.amount);
     return handleSuccess(res, {
       statusCode: 201,
@@ -108,7 +115,10 @@ const listPayments = async (req, res, next) => {
       cadaPayments.find({ cadaId }).sort({ createdAt: -1 }).limit(500).toArray(),
     ]);
     if (!cada) throw createHttpError(404, "চাঁদার তথ্য পাওয়া যায়নি");
-    return handleSuccess(res, { message: "জমার ইতিহাস", payload: { cada, history } });
+    const { pronamiCampaigns } = require("../../Dbconfig/DatabaseConfig");
+    const c = cada.campaignId ? await pronamiCampaigns.findOne({ _id: cada.campaignId }) : null;
+    const campaign = c ? { _id: c._id, title: require("./campaigns").titleOf(c), status: c.status } : null;
+    return handleSuccess(res, { message: "জমার ইতিহাস", payload: { cada, history, campaign } });
   } catch (error) {
     next(error);
   }

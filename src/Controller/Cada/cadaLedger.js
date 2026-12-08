@@ -82,7 +82,8 @@ const readPaymentInput = (body = {}) => ({
   amount: parseAmount(body.amount),
   note: cleanText(body.note),
   date: isoDate(body.date),
-  addToIncome: body.addToIncome !== false && body.addToIncome !== "false",
+  // প্রণামী আলাদা হিসাব: আয়ের টেবিলে কখনো যোগ হয় না
+  addToIncome: false,
   category: EARN_CATEGORIES.includes(body.category) ? body.category : "village",
 });
 

@@ -137,19 +137,19 @@ const ROOT = path.join(__dirname, "..");
   // Cada -> income
   r = await call("POST", "/cada/details/create", { name: "সুনীল দাস", fixedTk: 500, paidTk: 0 }, adminTok); check("create cada", r.s === 201, r);
   const cadaId = r.data.payload.insertedId;
-  r = await call("POST", `/cada/details/${cadaId}/payments`, { amount: 200, note: "প্রথম কিস্তি" }, adminTok); check("cada payment", r.s === 201 && r.data.payload.earnId, r);
+  r = await call("POST", `/cada/details/${cadaId}/payments`, { amount: 200, note: "প্রথম কিস্তি" }, adminTok); check("pronami payment saved, not added to income", r.s === 201 && !r.data.payload.earnId, r);
   r = await call("PATCH", `/cada/details/update/${cadaId}`, { name: "সুনীল দাস", fixedTk: 500, payTk: 100 }, adminTok); check("legacy cada update", r.s === 201, r);
-  r = await call("PATCH", `/cada/details/update/${cadaId}`, { payTk: 50, addToIncome: false }, adminTok); check("manual fallback (no income)", r.s === 201 && !r.data.payload.payment.earnId, r);
+  r = await call("PATCH", `/cada/details/update/${cadaId}`, { payTk: 50, addToIncome: true }, adminTok); check("pronami never goes to income, even if asked", r.s === 201 && !r.data.payload.payment.earnId, r);
   const cada = await db.Cada.findOne({ _id: new (require("mongodb").ObjectId)(cadaId) });
   check("cada paid total 350", cada.paidTk === 350, cada);
   const earns = await db.earnsCollection.find({ source: "cada" }).toArray();
-  check("2 income rows with name", earns.length === 2 && earns.every((e) => e.senderName === "সুনীল দাস"), earns);
+  check("no income rows from pronami", earns.length === 0, earns);
   r = await call("POST", `/cada/details/${cadaId}/payments`, { amount: "abc" }, adminTok); check("invalid amount rejected", r.s === 400, r);
 
   // Atomicity: make the earn insert fail and check the chanda total is unchanged.
   await db.client.db("rbcDatabase").command({ collMod: "earns", validator: { earnValue: { $type: "string" } }, validationAction: "error" });
-  r = await call("POST", `/cada/details/${cadaId}/payments`, { amount: 10 }, adminTok); check("failed income write -> error", r.s >= 400, r);
-  const after = await db.Cada.findOne({ _id: cada._id }); check("both-or-none: chanda unchanged", after.paidTk === 350, after);
+  r = await call("POST", `/cada/details/${cadaId}/payments`, { amount: 10 }, adminTok); check("pronami payment independent of income table", r.s === 201, r);
+  await db.Cada.updateOne({ _id: cada._id }, { $set: { paidTk: 350 } });
 
   // Mass assignment / operator injection
   await db.client.db("rbcDatabase").command({ collMod: "earns", validator: {} });

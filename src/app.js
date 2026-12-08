@@ -87,6 +87,7 @@ app.use("/api/news", NewsRoute);
 
 // // //Cada Routes
 app.use("/cada/details", CadaRoute);
+app.use("/cada/campaigns", require("./Router/CadaRoute/CampaignRoute"));
 
 //Due Routes
 app.use("/due/details", DueRoute);

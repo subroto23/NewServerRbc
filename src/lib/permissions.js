@@ -63,10 +63,10 @@ const RESOURCES = [
   {
     key: "pronami", group: "পূজার প্রণামী", label: "পূজার প্রণামী",
     api: {
-      read: [["GET", /^\/cada\/details(\/.*)?$/]],
-      create: [["POST", /^\/cada\/details\/create$/]],
-      update: [["PATCH", new RegExp(`^/cada/details/update/${ID}$`)], ["POST", new RegExp(`^/cada/details/${ID}/payments$`)]],
-      delete: [["DELETE", new RegExp(`^/cada/details/${ID}$`)]],
+      read: [["GET", /^\/cada\/details(\/.*)?$/], ["GET", /^\/cada\/campaigns$/]],
+      create: [["POST", /^\/cada\/details\/create$/], ["POST", /^\/cada\/campaigns$/]],
+      update: [["PATCH", new RegExp(`^/cada/details/update/${ID}$`)], ["POST", new RegExp(`^/cada/details/${ID}/payments$`)], ["PATCH", new RegExp(`^/cada/campaigns/${ID}$`)]],
+      delete: [["DELETE", new RegExp(`^/cada/details/${ID}$`)], ["DELETE", new RegExp(`^/cada/campaigns/${ID}$`)]],
     },
   },
 

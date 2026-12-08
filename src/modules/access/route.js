@@ -86,8 +86,9 @@ const auditRoute = express.Router();
 // GET /api/v1/audit?page=1&limit=30&area=আয়&actor=email&finance=1&from=2026-01-01&to=2026-12-31&q=text
 auditRoute.get("/", admin, async (req, res, next) => {
   try {
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const limit = Math.min(100, Math.max(5, parseInt(req.query.limit, 10) || 30));
+    const exporting = req.query.export === "1";
+    const page = exporting ? 1 : Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = exporting ? 5000 : Math.min(100, Math.max(5, parseInt(req.query.limit, 10) || 30));
     const filter = {};
     const str = (v) => (typeof v === "string" ? v.trim() : "");
     if (str(req.query.area)) filter.area = str(req.query.area);
@@ -107,7 +108,7 @@ auditRoute.get("/", admin, async (req, res, next) => {
       filter.$or = [{ "actor.name": re }, { "actor.email": re }, { note: re }, { path: re }];
     }
     const [items, total, actors, areas] = await Promise.all([
-      auditLogs.find(filter).sort({ at: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
+      auditLogs.find(filter).sort({ at: req.query.order === "asc" ? 1 : -1, _id: req.query.order === "asc" ? 1 : -1 }).skip((page - 1) * limit).limit(limit).toArray(),
       auditLogs.countDocuments(filter),
       auditLogs.aggregate([{ $group: { _id: "$actor.email", name: { $last: "$actor.name" }, n: { $sum: 1 } } }, { $sort: { n: -1 } }, { $limit: 100 }]).toArray(),
       auditLogs.aggregate([{ $group: { _id: "$area" } }, { $sort: { _id: 1 } }]).toArray(),

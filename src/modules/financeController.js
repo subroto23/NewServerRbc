@@ -31,6 +31,7 @@ const createFinanceController = (collection, fields, { categories = ["rbc", "vil
       try {
         const doc = { ...pick(req.body), createdBy: req.user.email, createdAt: new Date() };
         const result = await collection.insertOne(doc);
+        req.audit = { after: doc };
         res.status(201).send(result);
       } catch (error) {
         next(error);
@@ -63,11 +64,13 @@ const createFinanceController = (collection, fields, { categories = ["rbc", "vil
         const id = req.params.id || req.body?.id || req.body?._id;
         if (!id || !ObjectId.isValid(id)) throw createHttpError(400, "অবৈধ আইডি");
         const changes = pick(req.body, { partial: true });
+        const before = await collection.findOne({ _id: new ObjectId(id) });
         const result = await collection.updateOne(
           { _id: new ObjectId(id) },
           { $set: { ...changes, updatedBy: req.user.email, updatedAt: new Date() } },
         );
         if (!result.matchedCount) throw createHttpError(404, "তথ্য পাওয়া যায়নি");
+        req.audit = { before, after: changes };
         res.status(200).send(result);
       } catch (error) {
         next(error);
@@ -76,7 +79,9 @@ const createFinanceController = (collection, fields, { categories = ["rbc", "vil
 
     remove: async (req, res, next) => {
       try {
+        const before = await collection.findOne({ _id: new ObjectId(req.params.id) });
         const result = await collection.deleteOne({ _id: new ObjectId(req.params.id) });
+        req.audit = { before };
         if (!result.deletedCount) throw createHttpError(404, "তথ্য পাওয়া যায়নি");
         res.status(200).send(result);
       } catch (error) {

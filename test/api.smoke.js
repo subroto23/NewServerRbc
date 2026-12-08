@@ -82,6 +82,15 @@ const ROOT = path.join(__dirname, "..");
     r = await call("GET", "/puja/parbon", null, plain); check("plain user cannot read puja accounts", r.s === 403, r); }
   r = await call("GET", "/puja/parbon", null, adminTok); check("admin reads puja accounts", r.s === 200, r);
 
+  // Scheduled notification routes: the cron service must send CRON_SECRET
+  { const plainGet = async (url, headers = {}) => (await fetch(base + url, { headers })).status;
+    check("cron route without key -> 401", (await plainGet("/api/v1/month-due-message")) === 401, {});
+    check("cron route with wrong key -> 401", (await plainGet("/api/v1/month-due-message?key=nope")) === 401, {});
+    const viaQuery = await plainGet("/api/v1/month-due-message?key=cron123");
+    check("cron route accepts ?key=CRON_SECRET", viaQuery !== 401 && viaQuery !== 503, { viaQuery });
+    const viaHeader = await plainGet("/api/v1/events-message", { authorization: "Bearer cron123" });
+    check("cron route accepts Bearer CRON_SECRET", viaHeader !== 401 && viaHeader !== 503, { viaHeader }); }
+
   // Generated documents (notices / receipts / reports, stored as text)
   r = await call("POST", "/api/v1/documents", { type: "notice", title: "x" }); check("documents need login", r.s === 401, r);
   r = await call("POST", "/api/v1/documents", { type: "virus", title: "x" }, adminTok); check("documents reject unknown type", r.s === 400, r);
@@ -163,8 +172,88 @@ const ROOT = path.join(__dirname, "..");
     const img = await fetch(base + path);
     const bytes = Buffer.from(await img.arrayBuffer());
     check("stored image is served back", img.status === 200 && img.headers.get("content-type") === "image/png" && bytes.equals(Buffer.from(png, "base64")) && /immutable/.test(img.headers.get("cache-control")), { status: img.status });
+    const again = await call("POST", "/api/v1/uploads/image", { image: `data:image/png;base64,${png}` }, adminTok);
+    check("same picture is not stored twice", again.s === 200 && again.data.reused === true && again.data.url === r.data.url, again);
+    const files = await db.client.db("rbcDatabase").collection("images.files").countDocuments();
+    check("only one copy in the database", files === 1, { files });
     r = await call("POST", "/api/v1/uploads/image", { image: `data:image/png;base64,${png}` }); check("upload needs login", r.s === 401, r);
     const missing = await fetch(base + "/api/v1/uploads/image/aaaaaaaaaaaaaaaaaaaaaaaa"); check("unknown image -> 404", missing.status === 404, { s: missing.status }); }
+  // প্রথম টাইটেল (প্রণামী পেজের শিরোনাম) মোছা যায় না, বাকিগুলো যায়
+  { await call("POST", "/title/heading/create", { title: "প্রণামী শিরোনাম" }, adminTok);
+    await call("POST", "/title/heading/create", { title: "স্ক্রল খবর" }, adminTok);
+    const list = (await call("GET", "/title/heading")).data.payload;
+    const [t1, t2] = list;
+    r = await call("DELETE", `/title/heading/${t1._id}`, null, adminTok); check("first title cannot be deleted", r.s === 403, r);
+    r = await call("DELETE", `/title/heading/${t2._id}`, null, adminTok); check("other title can be deleted", r.s === 200, r);
+    const after = (await call("GET", "/title/heading")).data.payload;
+    check("first title still there", after.length === list.length - 1 && after[0]._id === t1._id, after); }
+  // হাতে লেখা নতুন ধরন সংরক্ষণ হয়
+  r = await call("POST", "/api/v1/earns/create-earns", { earnDate: "2026-02-01", senderName: "দাতা", earnValue: 50, catagory: "rbc", type: "দান বাক্স" }, adminTok);
+  { const saved = (await call("GET", "/api/v1/earns", null, adminTok)).data.find((e) => e.senderName === "দাতা");
+    check("custom income type saved as typed", r.s === 201 && saved?.type === "দান বাক্স", saved); }
+  // ---- রোল ও অনুমতি, কার্যক্রমের ইতিহাস ----
+  { const memTok = (await call("POST", "/api/auth/create", {}, "member@rbc.com")).data;
+    await db.authUser.updateOne({ email: "member@rbc.com" }, { $set: { role: "rbc" } });
+    const member = await db.authUser.findOne({ email: "member@rbc.com" });
+    r = await call("POST", "/api/v1/earns/create-earns", { earnDate: "2026-03-01", senderName: "m", earnValue: 10, catagory: "rbc", type: "cada" }, memTok);
+    check("club member cannot add income by default", r.s === 403, r);
+    r = await call("GET", "/api/v1/earns", null, memTok); check("club member still reads income list (default unchanged)", r.s === 200, r);
+
+    r = await call("GET", "/api/v1/roles", null, memTok); check("roles list is super admin only", r.s === 403, r);
+    r = await call("GET", "/api/v1/roles", null, adminTok);
+    const manager = r.data.roles?.find((x) => x.slug === "manager");
+    check("built-in manager role exists", r.s === 200 && !!manager && manager.permissions.includes("earns:create") && r.data.catalog.resources.length > 10, r.data);
+
+    r = await call("PATCH", `/api/auth/user/update/${member._id}`, { extraRoles: [manager._id] }, adminTok); check("admin gives manager role", r.s === 200, r);
+    r = await call("GET", "/api/auth/single/user", null, memTok);
+    check("member sees club role + manager permissions", r.data.role === "rbc" && r.data.effectivePermissions.includes("monthly:create") && r.data.customRoleNames[0]?.name === "ম্যানেজার", r.data);
+    r = await call("POST", "/api/v1/earns/create-earns", { earnDate: "2026-03-01", senderName: "ম্যানেজার জমা", earnValue: 10, catagory: "rbc", type: "cada" }, memTok);
+    check("manager can add income", r.s === 201, r);
+    const earnId = r.data.insertedId;
+    r = await call("PATCH", `/api/v1/earns/update/${earnId}`, { earnValue: 20 }, memTok); check("manager can edit income", r.s === 200, r);
+    r = await call("GET", "/api/month/cada/admin", null, memTok); check("manager reads everyone's monthly dues", r.s === 200, r);
+    r = await call("GET", "/api/auth/user", null, memTok);
+    check("manager sees only member names for the subscription form", r.s === 200 && r.data.every((u) => !("extraRoles" in u) && !("permissions" in u) && !("uid" in u)), r.data);
+    r = await call("PATCH", `/api/auth/user/update/${member._id}`, { role: "admin" }, memTok); check("manager cannot change roles", r.s === 403, r);
+    r = await call("POST", "/title/heading/create", { title: "x" }, memTok); check("manager has no title access", r.s === 403, r);
+
+    // a single permission given directly
+    r = await call("PATCH", `/api/auth/user/update/${member._id}`, { permissions: ["titles:create", "bogus.key"] }, adminTok);
+    check("direct permission saved (unknown keys dropped)", r.s === 200 && (await db.authUser.findOne({ email: "member@rbc.com" })).permissions.join() === "titles:create", {});
+    r = await call("POST", "/title/heading/create", { title: "সদস্যের টাইটেল" }, memTok); check("direct permission works", r.s === 200, r);
+
+    // custom role
+    r = await call("POST", "/api/v1/roles", { name: "ব্যানার দেখাশোনা", permissions: ["banners:create", "nope"] }, adminTok); check("admin creates custom role", r.s === 201, r);
+    const customId = r.data._id;
+    r = await call("PUT", `/api/v1/roles/${customId}`, { name: "ব্যানার দেখাশোনা", permissions: ["banners:create", "meet:update"] }, adminTok); check("admin edits custom role", r.s === 200, r);
+    r = await call("PATCH", `/api/auth/user/update/${member._id}`, { extraRoles: [] }, adminTok);
+    r = await call("POST", "/api/v1/earns/create-earns", { earnDate: "2026-03-01", senderName: "m", earnValue: 10, catagory: "rbc", type: "cada" }, memTok);
+    check("removing the role removes the access at once", r.s === 403, r);
+    r = await call("DELETE", `/api/v1/roles/${customId}`, null, adminTok); check("admin deletes custom role", r.s === 200, r);
+
+    // প্রতিটি কাজের আলাদা অনুমতি: শুধু দেখা দিলে যোগ/এডিট/মোছা করা যায় না
+    r = await call("PATCH", `/api/auth/user/update/${member._id}`, { extraRoles: [], permissions: ["titles:read", "titles:create"] }, adminTok);
+    const tl = (await call("GET", "/title/heading")).data.payload;
+    const last = tl[tl.length - 1];
+    r = await call("GET", `/title/heading/${last._id}`, null, memTok); check("read permission opens reading", r.s === 200, r);
+    r = await call("PUT", `/title/heading/update/${last._id}`, { title: "y" }, memTok); check("without update permission edit is refused", r.s === 403, r);
+    r = await call("DELETE", `/title/heading/${last._id}`, null, memTok); check("without delete permission delete is refused", r.s === 403, r);
+    r = await call("PATCH", `/api/auth/user/update/${member._id}`, { permissions: ["titles:read", "titles:update"] }, adminTok);
+    r = await call("PUT", `/title/heading/update/${last._id}`, { title: "y" }, memTok); check("update permission allows edit", r.s < 300, r);
+    r = await call("PATCH", `/api/auth/user/update/${member._id}`, { permissions: ["finance.add-earn"] }, adminTok);
+    check("old-style keys are converted", (await db.authUser.findOne({ email: "member@rbc.com" })).permissions.includes("earns:delete"), {});
+    r = await call("PATCH", `/api/auth/user/update/${member._id}`, { permissions: [] }, adminTok);
+
+    // activity log
+    await new Promise((ok) => setTimeout(ok, 200));
+    r = await call("GET", "/api/v1/audit", null, memTok); check("activity log is super admin only", r.s === 403, r);
+    r = await call("GET", "/api/v1/audit?finance=1&actor=member@rbc.com", null, adminTok);
+    const edit = r.data.items?.find((i) => i.action === "এডিট" && i.area === "আয়");
+    check("log shows who edited income, with old and new value", r.s === 200 && edit && edit.actor.email === "member@rbc.com" && edit.before.earnValue === 10 && edit.after.earnValue === 20, r.data.items?.slice(0, 3));
+    check("refused attempts are logged too", r.data.items.some((i) => i.status === 403 && i.area === "আয়"), {});
+    r = await call("GET", "/api/v1/audit?area=" + encodeURIComponent("ব্যবহারকারী ও রোল"), null, adminTok);
+    check("role changes logged with before/after", r.data.items.some((i) => i.path.includes("/api/auth/user/update") && Array.isArray(i.before?.extraRoles)) && r.data.items.some((i) => i.note?.includes("নতুন রোল")), r.data.items?.slice(0, 2));
+  }
   r = await call("GET", "/api/v1/daily/wish?key=wrong"); check("wrong cron key", r.s === 401, r);
   r = await call("GET", "/nope"); check("404 json", r.s === 404, r);
   console.log(fails ? `${fails} FAILED` : "ALL PASSED");

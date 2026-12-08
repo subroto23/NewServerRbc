@@ -7,7 +7,9 @@ const createHttpError = require("http-errors");
  */
 const ownerOrRole = (collection, roles) => async (req, res, next) => {
   try {
-    if (roles.includes(req.user.role)) return next();
+    // অন্যের পোস্ট/উৎসব: সুপার অ্যাডমিনের দেওয়া "posts:update" / "posts:delete" অনুমতি
+    const action = req.method === "DELETE" ? "posts:delete" : "posts:update";
+    if (roles.includes(req.user.role) || (req.user.permissions || []).includes(action)) return next();
     const doc = await collection.findOne(
       { _id: new ObjectId(req.params.id) },
       { projection: { email: 1 } },

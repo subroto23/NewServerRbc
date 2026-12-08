@@ -153,6 +153,26 @@ const ROOT = path.join(__dirname, "..");
 
   // Mass assignment / operator injection
   await db.client.db("rbcDatabase").command({ collMod: "earns", validator: {} });
+
+  // Puja pronami lists (one per puja + year)
+  r = await call("GET", "/cada/campaigns", null, adminTok);
+  const firstCamp = r.data.payload?.[0];
+  check("old entries moved into a default list", r.s === 200 && firstCamp?.current && firstCamp.stats.count >= 1, r.data);
+  r = await call("POST", "/cada/campaigns", { name: "কালী পূজা", year: "২০২৭", copyFrom: firstCamp._id, copyAmounts: true }, adminTok);
+  check("new list copies names, paid starts at 0", r.s === 201 && r.data.payload.copied >= 1, r.data);
+  const kali = r.data.payload.insertedId;
+  r = await call("POST", "/cada/campaigns", { name: "কালী পূজা", year: 2027 }, adminTok); check("same puja+year twice -> 409", r.s === 409, r);
+  r = await call("GET", "/cada/details?page=1", null, adminTok);
+  check("list opens the current (new) list", r.data.payload?.campaign?._id === kali && r.data.payload.summary.paid === 0 && r.data.payload.summary.unpaid >= 1, r.data.payload);
+  r = await call("GET", `/cada/details?page=1&campaign=${firstCamp._id}`, null, adminTok);
+  check("old year still readable", r.s === 200 && r.data.payload.summary.paid === 350, r.data.payload?.summary);
+  r = await call("POST", "/cada/details/create", { name: "সুনীল দাস", fixedTk: 1 }, adminTok); check("same name twice in one list -> 409", r.s === 409, r);
+  r = await call("POST", "/cada/details/create", { name: "নতুন নাম", fixedTk: 300, campaignId: kali }, adminTok); check("add to chosen list", r.s === 201, r);
+  r = await call("PATCH", `/cada/campaigns/${firstCamp._id}`, { status: "closed" }, adminTok); check("close old list", r.s === 200 && r.data.payload.status === "closed", r);
+  r = await call("POST", `/cada/details/${cadaId}/payments`, { amount: 5 }, adminTok); check("closed list is read only", r.s === 409, r);
+  r = await call("DELETE", `/cada/campaigns/${kali}`, null, adminTok); check("list with people can't be deleted", r.s === 409, r);
+  r = await call("GET", `/cada/details?export=1&campaign=${firstCamp._id}`, null, adminTok); check("export a past year", r.s === 200 && r.data.payload.items.length >= 1, r.data);
+  r = await call("PATCH", `/cada/campaigns/${firstCamp._id}`, { status: "active" }, adminTok);
   r = await call("POST", "/api/v1/earns/create-earns", { earnDate: "2026-01-01", senderName: "a", earnValue: 5, catagory: "rbc", type: "cada", isAdmin: true, $where: "1" }, adminTok);
   const e = await db.earnsCollection.findOne({ _id: new (require("mongodb").ObjectId)(r.data.insertedId) });
   check("extra fields dropped", r.s === 201 && e && !("isAdmin" in e), e);
@@ -254,6 +274,17 @@ const ROOT = path.join(__dirname, "..");
     r = await call("GET", "/api/v1/audit?area=" + encodeURIComponent("ব্যবহারকারী ও রোল"), null, adminTok);
     check("role changes logged with before/after", r.data.items.some((i) => i.path.includes("/api/auth/user/update") && Array.isArray(i.before?.extraRoles)) && r.data.items.some((i) => i.note?.includes("নতুন রোল")), r.data.items?.slice(0, 2));
   }
+  // pagination
+  for (const [d, v] of [["2026-03-01", 30], ["2026-04-01", 40], ["2026-05-01", 50]]) await call("POST", "/api/v1/earns/create-earns", { earnDate: d, senderName: "পেজ", earnValue: v, catagory: "rbc", type: "cada" }, adminTok);
+  r = await call("GET", "/api/v1/earns?page=1&limit=2&q=" + encodeURIComponent("পেজ"), null, adminTok);
+  check("earns paged newest first", r.s === 200 && r.data.items.length === 2 && r.data.total === 3 && r.data.pages === 2 && r.data.items[0].earnDate === "2026-05-01" && r.data.summary.total === 120, r.data);
+  r = await call("GET", "/api/v1/earns?page=1&sort=value&order=asc&from=2026-04-01&to=2026-05-01&q=" + encodeURIComponent("পেজ"), null, adminTok);
+  check("earns date range + sort", r.data.total === 2 && r.data.items[0].earnValue === 40, r.data);
+  r = await call("GET", "/api/v1/earns", null, adminTok); check("earns without page still full array", Array.isArray(r.data), {});
+  r = await call("GET", "/due/details?page=1&limit=5", null, adminTok);
+  check("dues paged with summary", r.s === 200 && Array.isArray(r.data.payload?.items) && typeof r.data.payload.summary.remaining === "number", r.data);
+  r = await call("GET", "/cada/details?page=1", null, adminTok); check("pronami paged", r.s === 200 && Array.isArray(r.data.payload?.items), r.data);
+  r = await call("GET", "/api/auth/user?page=1&limit=1", null, adminTok); check("users paged", r.s === 200 && r.data.items.length === 1 && r.data.total >= 2 && r.data.counts, r.data);
   r = await call("GET", "/api/v1/daily/wish?key=wrong"); check("wrong cron key", r.s === 401, r);
   r = await call("GET", "/nope"); check("404 json", r.s === 404, r);
   console.log(fails ? `${fails} FAILED` : "ALL PASSED");

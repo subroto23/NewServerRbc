@@ -12,7 +12,7 @@ const AREAS = [
   [/^\/api\/v1\/spends/, "ব্যয়"],
   [/^\/api\/month\/cada/, "মাসিক চাঁদা"],
   [/^\/due\/details/, "বকেয়া"],
-  [/^\/cada\/details/, "পূজার প্রণামী"],
+  [/^\/cada\/(details|campaigns)/, "পূজার প্রণামী"],
   [/^\/puja\/parbon/, "পূজার হিসাব"],
   [/^\/api\/auth\/user/, "ব্যবহারকারী ও রোল"],
   [/^\/api\/v1\/roles/, "ব্যবহারকারী ও রোল"],

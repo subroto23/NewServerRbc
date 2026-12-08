@@ -1,6 +1,7 @@
 const { ObjectId } = require("mongodb");
 const createHttpError = require("http-errors");
 const { parseAmount, cleanText, isoDate } = require("../lib/money");
+const { isPaged, paginate, pageBody } = require("../lib/paging");
 
 /**
  * Shared income/expense controller. Only the listed fields are ever written,
@@ -42,8 +43,30 @@ const createFinanceController = (collection, fields, { categories = ["rbc", "vil
       try {
         const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
         const filter = CATEGORIES.includes(search) ? { catagory: search } : {};
-        const result = await collection.find(filter).sort({ _id: -1 }).toArray();
-        res.status(200).send(result);
+        if (!isPaged(req)) {
+          const result = await collection.find(filter).sort({ _id: -1 }).toArray();
+          return res.status(200).send(result);
+        }
+        // ?page=&limit=&sort=date|value|person|created&order=&q=&from=&to=&type=
+        const type = typeof req.query.type === "string" ? req.query.type.trim().slice(0, 40) : "";
+        if (type) filter.type = type;
+        const page = await paginate(collection, req, {
+          filter,
+          sortable: { date: fields.date, value: fields.value, person: fields.person, created: "_id" },
+          defaultSort: "date",
+          search: [fields.person, fields.details, "type"],
+          date: { field: fields.date, type: "string" },
+        });
+        const [byType, byCategory] = await Promise.all([
+          collection.aggregate([{ $match: page.filter }, { $group: { _id: "$type", sum: { $sum: `$${fields.value}` } } }]).toArray(),
+          collection.aggregate([{ $match: page.filter }, { $group: { _id: "$catagory", sum: { $sum: `$${fields.value}` } } }]).toArray(),
+        ]);
+        const summary = {
+          total: byType.reduce((t, x) => t + (x.sum || 0), 0),
+          byType: Object.fromEntries(byType.map((x) => [x._id || "others", x.sum || 0])),
+          byCategory: Object.fromEntries(byCategory.map((x) => [x._id || "", x.sum || 0])),
+        };
+        res.status(200).send(pageBody(page, { summary }));
       } catch (error) {
         next(error);
       }

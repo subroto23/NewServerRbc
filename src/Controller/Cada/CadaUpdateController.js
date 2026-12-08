@@ -4,6 +4,7 @@ const { Cada } = require("../../Dbconfig/DatabaseConfig");
 const { handleSuccess } = require("../../Services/SuccessError");
 const { parseAmount, cleanText, toEnglishDigits } = require("../../lib/money");
 const { recordPayment, notify, readPaymentInput } = require("./cadaLedger");
+const { assertOpen } = require("./campaigns");
 
 /**
  * Edits name / fixed amount, and optionally records a new payment (payTk).
@@ -15,6 +16,7 @@ const CadaUpdateController = async (req, res, next) => {
     const _id = new ObjectId(req.params.id);
     const cada = await Cada.findOne({ _id });
     if (!cada) throw createHttpError(404, "চাঁদার তথ্য পাওয়া যায়নি");
+    await assertOpen(cada.campaignId);
 
     const details = {};
     const name = cleanText(req.body?.name, 120);

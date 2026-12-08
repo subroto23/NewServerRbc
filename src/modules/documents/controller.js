@@ -1,6 +1,7 @@
 const createHttpError = require("http-errors");
 const { ObjectId } = require("mongodb");
 const { generatedDocuments } = require("../../Dbconfig/DatabaseConfig");
+const { paginate, pageBody } = require("../../lib/paging");
 
 const TYPES = ["notice", "payslip", "report"];
 const MAX_TEXT = 200_000; // characters of HTML/text kept per document
@@ -49,23 +50,20 @@ const createDocument = async (req, res, next) => {
 /** GET /api/v1/documents?type=&q=&page=&limit= — newest first. */
 const listDocuments = async (req, res, next) => {
   try {
-    const { type, q } = req.query;
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
-    const filter = {};
-    if (TYPES.includes(type)) filter.type = type;
-    if (typeof q === "string" && q.trim()) {
-      const rx = new RegExp(q.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").slice(0, 100), "i");
-      filter.$or = [{ title: rx }, { number: rx }, { summary: rx }, { "createdBy.name": rx }, { "createdBy.email": rx }];
-    }
-    const [items, total, counts] = await Promise.all([
-      generatedDocuments.find(filter, { projection: { html: 0 } }).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
-      generatedDocuments.countDocuments(filter),
-      generatedDocuments.aggregate([{ $group: { _id: "$type", count: { $sum: 1 } } }]).toArray(),
-    ]);
+    const { type } = req.query;
+    if (req.query.page === undefined) req.query.page = "1";
+    const result = await paginate(generatedDocuments, req, {
+      filter: TYPES.includes(type) ? { type } : {},
+      projection: { html: 0 },
+      sortable: { created: "createdAt", title: "title", number: "number" },
+      defaultSort: "created",
+      search: ["title", "number", "summary", "createdBy.name", "createdBy.email"],
+      date: { field: "createdAt", type: "date" },
+    });
+    const counts = await generatedDocuments.aggregate([{ $group: { _id: "$type", count: { $sum: 1 } } }]).toArray();
     return res.status(200).send({
       success: true,
-      payload: { items, total, page, limit, counts: Object.fromEntries(counts.map((c) => [c._id, c.count])) },
+      payload: pageBody(result, { counts: Object.fromEntries(counts.map((c) => [c._id, c.count])) }),
     });
   } catch (error) {
     next(error);

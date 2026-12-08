@@ -1,6 +1,7 @@
 const { imgbbApiKey } = require("../../secret");
 const express = require("express");
 const createHttpError = require("http-errors");
+const crypto = require("crypto");
 const { GridFSBucket, ObjectId } = require("mongodb");
 const { client } = require("../../Dbconfig/DatabaseConfig");
 const requireRole = require("../../../Middleware/requireRole");
@@ -13,6 +14,11 @@ const MAX_BYTES = 8 * 1024 * 1024;
 // Images are stored with imgbb when it works; otherwise (no key, key blocked,
 // imgbb down) they go to MongoDB GridFS and are served by this API.
 const bucket = () => new GridFSBucket(client.db("rbcDatabase"), { bucketName: "images" });
+
+// sha256 -> { url, displayUrl, storage }: the same picture is stored only once.
+const uploadIndex = () => client.db("rbcDatabase").collection("uploadIndex");
+let indexReady = null;
+const ensureIndex = () => (indexReady ??= uploadIndex().createIndex({ sha256: 1 }, { unique: true }).catch(() => {}));
 
 const MIME = { jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp" };
 const sniff = (buffer) => {
@@ -79,12 +85,23 @@ uploadRoute.post(
       const type = sniff(buffer);
       if (!type) throw createHttpError(400, "শুধু JPG, PNG, WEBP বা GIF ছবি দেওয়া যাবে");
 
-      const hosted = await uploadToImgbb(buffer);
-      if (hosted) return res.status(201).json({ ...hosted, storage: "imgbb" });
+      // Same picture uploaded before? Return the existing link instead of a copy.
+      const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+      await ensureIndex();
+      const known = await uploadIndex().findOne({ sha256 });
+      if (known?.url) return res.status(200).json({ url: known.url, displayUrl: known.displayUrl || known.url, storage: known.storage, reused: true });
 
-      const id = await saveToGridFs(buffer, type, req.user);
-      const url = `${publicBase(req)}/api/v1/uploads/image/${id}`;
-      return res.status(201).json({ url, displayUrl: url, storage: "database" });
+      let result = await uploadToImgbb(buffer);
+      if (result) result.storage = "imgbb";
+      else {
+        const id = await saveToGridFs(buffer, type, req.user);
+        const url = `${publicBase(req)}/api/v1/uploads/image/${id}`;
+        result = { url, displayUrl: url, storage: "database" };
+      }
+      await uploadIndex()
+        .updateOne({ sha256 }, { $setOnInsert: { sha256, ...result, size: buffer.length, uploadedBy: req.user?.email || "", createdAt: new Date() } }, { upsert: true })
+        .catch(() => {});
+      return res.status(201).json(result);
     } catch (error) {
       if (!error.status) console.error("[upload] failed:", error?.message);
       next(error.status ? error : createHttpError(500, "ছবি সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন"));

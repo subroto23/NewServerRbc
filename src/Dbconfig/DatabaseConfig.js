@@ -43,6 +43,10 @@ const dueTransactions = client.db("rbcDatabase").collection("dueTransactions");
 const cadaPayments = client.db("rbcDatabase").collection("cadaPayments");
 // Notices, payslips and reports generated from the dashboard, stored as text.
 const generatedDocuments = client.db("rbcDatabase").collection("generatedDocuments");
+// Custom roles (e.g. "ম্যানেজার") with the permissions they grant.
+const customRoles = client.db("rbcDatabase").collection("customRoles");
+// Who did what and when (all changes by signed-in users).
+const auditLogs = client.db("rbcDatabase").collection("auditLogs");
 
 async function ensureIndexes() {
   await Promise.all([
@@ -50,12 +54,18 @@ async function ensureIndexes() {
     cadaPayments.createIndex({ cadaId: 1, createdAt: -1 }),
     earnsCollection.createIndex({ paymentId: 1 }, { sparse: true }),
     generatedDocuments.createIndex({ type: 1, createdAt: -1 }),
+    auditLogs.createIndex({ at: -1 }),
+    auditLogs.createIndex({ "actor.email": 1, at: -1 }),
+    auditLogs.createIndex({ area: 1, at: -1 }),
+    customRoles.createIndex({ slug: 1 }, { unique: true, sparse: true }),
   ]);
 }
 
 //Export MongoDb Collections
 module.exports = {
   client,
+  customRoles,
+  auditLogs,
   generatedDocuments,
   dueTransactions,
   cadaPayments,

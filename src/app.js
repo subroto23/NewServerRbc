@@ -62,6 +62,8 @@ app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 app.use(cookieParser());
 app.use(sanitizeInput);
 app.use(apiLimiter);
+// কে কখন কী পরিবর্তন করেছে, সব লেখা থাকে
+app.use(require("../Middleware/auditTrail"));
 
 app.get("/health", (req, res) => res.json({ status: "ok" }));
 
@@ -131,6 +133,10 @@ app.use("/api/v1/village-people",villagePeopleRoute);
 
 // Generated notices / payslips / reports (stored as text)
 app.use("/api/v1/documents", require("./modules/documents/route"));
+
+// রোল ও অনুমতি, এবং কার্যক্রমের ইতিহাস (শুধু সুপার অ্যাডমিন)
+app.use("/api/v1/roles", require("./modules/access/route").rolesRoute);
+app.use("/api/v1/audit", require("./modules/access/route").auditRoute);
 
 app.use(notFound);
 app.use(errorHandler);

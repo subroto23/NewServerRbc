@@ -72,6 +72,22 @@ const ROOT = path.join(__dirname, "..");
     const f2 = (await call("GET", `/api/news/${first._id}`)).data?.payload?.newsDetails;
     check("updated the chosen post (title, image, updatedAt)", s2.title === "দ্বিতীয় (আপডেট)" && s2.image === "https://i.ibb.co/c.jpg" && !!s2.updatedAt, s2);
     check("other post untouched", f2.title === "প্রথম" && f2.image === "https://i.ibb.co/a.jpg", f2); }
+  // Light, paginated news list
+  { const { NewsModel } = db;
+    const docs = []; for (let i = 1; i <= 30; i++) docs.push({ title: `খবর ${i}`, details: `<p>পূজার <b>প্রস্তুতি</b> ${i} ${"লম্বা লেখা ".repeat(80)}</p>`, image: "https://i.ibb.co/x.jpg", date: new Date(Date.UTC(2024, 0, i)), createdBy: "a" });
+    docs.push({ title: "পুরনো স্ট্রিং তারিখ", details: "x", date: "2023-05-01T00:00:00.000Z" });
+    await NewsModel.insertMany(docs);
+    r = await call("GET", "/api/news/list?limit=5");
+    const p = r.data?.payload;
+    check("news list: page of 5, newest first, no full details", r.s === 200 && p.items.length === 5 && p.items[0].title.startsWith("দ্বিতীয়") && !("details" in p.items[0]) && p.total === 33 && p.pages === 7 && p.hasMore, p && { t: p.items.map((x) => x.title), total: p.total });
+    check("news list: excerpt is plain short text", p.items.every((x) => typeof x.excerpt === "string" && !/[<>]/.test(x.excerpt) && x.excerpt.length <= 301), p.items.map((x) => x.excerpt.length));
+    r = await call("GET", "/api/news/list?skip=2&limit=3"); check("news list: skip (load more)", r.data.payload.items[0].title === "খবর 30" && r.data.payload.items.length === 3, r.data.payload.items.map((x) => x.title));
+    r = await call("GET", "/api/news/list?page=7&limit=5"); check("news list: last page has the old string-dated post at the end", r.data.payload.items.at(-1).title === "পুরনো স্ট্রিং তারিখ" && !r.data.payload.hasMore, r.data.payload.items.map((x) => x.title));
+    r = await call("GET", "/api/news/list?q=" + encodeURIComponent("খবর 1")); check("news list: search words (1, 10-19, 21)", r.data.payload.total === 12, r.data.payload.total);
+    r = await call("GET", "/api/news/list?q=" + encodeURIComponent("(.*")); check("news list: regex chars are safe", r.s === 200 && r.data.payload.total === 0, r);
+    r = await call("GET", "/api/news/list?limit=99999"); check("news list: limit capped at 48", r.data.payload.items.length === 33 && r.data.payload.limit === 48, r.data.payload.limit);
+    r = await call("GET", "/api/news/list?fields=index&limit=1000"); check("news list: index mode (no details or excerpt)", r.data.payload.items.length === 33 && !("details" in r.data.payload.items[0]) && !("excerpt" in r.data.payload.items[0]) && r.data.payload.items[0].title, Object.keys(r.data.payload.items[0]));
+    await NewsModel.deleteMany({ title: { $regex: "^(খবর|পুরনো)" } }); }
 
   // Puja and finance data are not public
   for (const url of ["/cada/details", "/puja/parbon", "/api/v1/earns", "/api/v1/spends"]) {
@@ -285,6 +301,73 @@ const ROOT = path.join(__dirname, "..");
   check("dues paged with summary", r.s === 200 && Array.isArray(r.data.payload?.items) && typeof r.data.payload.summary.remaining === "number", r.data);
   r = await call("GET", "/cada/details?page=1", null, adminTok); check("pronami paged", r.s === 200 && Array.isArray(r.data.payload?.items), r.data);
   r = await call("GET", "/api/auth/user?page=1&limit=1", null, adminTok); check("users paged", r.s === 200 && r.data.items.length === 1 && r.data.total >= 2 && r.data.counts, r.data);
+  // Accounts PDF: club / village / both
+  for (const cat of ["rbc", "village", "all"]) {
+    const res = await fetch(`${base}/api/v1/pdv-csv-generate/pdf?cat=${cat}`, { headers: { authorization: `Bearer ${adminTok}` } });
+    const buf = Buffer.from(await res.arrayBuffer());
+    check(`accounts PDF (${cat}) is a real PDF`, res.status === 200 && /application\/pdf/.test(res.headers.get("content-type") || "") && buf.slice(0, 5).toString() === "%PDF-" && buf.length > 3000, { s: res.status, len: buf.length });
+  }
+
+  // Presentation (TV / slides)
+  { const pTok = (await call("POST", "/api/auth/create", {}, "presenter@rbc.com")).data;
+    const presenterUser = await db.authUser.findOne({ email: "presenter@rbc.com" });
+    r = await call("GET", "/api/v1/present/data", null, pTok); check("presentation needs permission", r.s === 403, r);
+    r = await call("GET", "/api/v1/present/data", null, adminTok);
+    check("admin gets presentation data", r.s === 200 && Array.isArray(r.data.income) && Array.isArray(r.data.expense) && r.data.income.every((x) => x.y && x.m && "s" in x) && Array.isArray(r.data.pronami) && r.data.dues && r.data.site, Object.keys(r.data || {}));
+    r = await call("PUT", "/api/v1/present/config", { sections: { puja: false, dues: false }, interval: 10 }, adminTok); check("admin limits sections", r.s === 200 && r.data.sections.puja === false && r.data.sections.income === true, r);
+    r = await call("PUT", "/api/v1/present/config", { sections: {} }, pTok); check("presenter cannot change config", r.s === 403, r);
+    await call("PATCH", `/api/auth/user/update/${presenterUser._id}`, { permissions: ["present:read"] }, adminTok);
+    r = await call("GET", "/api/v1/present/data", null, pTok);
+    check("presenter gets only allowed sections", r.s === 200 && !r.data.dues && !r.data.puja && Array.isArray(r.data.income) && !r.data.allowed.includes("dues"), Object.keys(r.data || {}));
+    r = await call("GET", "/api/v1/present/data", null, adminTok); check("super admin still sees everything", r.s === 200 && r.data.dues && r.data.allowed.includes("puja"), r.data.allowed);
+    // TV pairing
+    r = await call("POST", "/api/v1/present/tv", {}); check("tv gets a 6-digit code without login", r.s === 201 && /^\d{6}$/.test(r.data.code) && r.data.key, r);
+    const { code, key } = r.data;
+    r = await call("GET", `/api/v1/present/tv/${code}?key=${key}&v=-1`); check("tv waits for a phone", r.s === 200 && r.data.status === "waiting" && !r.data.deck, r.data);
+    r = await call("GET", `/api/v1/present/tv/${code}?key=wrong`); check("tv code needs its secret key", r.s === 404, r);
+    r = await call("POST", "/api/v1/present/pair", { code }, userTok.replace(/./, "x")); check("pairing needs login", r.s === 401, r);
+    r = await call("POST", "/api/v1/present/pair", { code: "000000" }, pTok); check("wrong code -> 404", r.s === 404, r);
+    r = await call("POST", "/api/v1/present/pair", { code }, pTok); check("presenter pairs the tv", r.s === 200, r);
+    r = await call("PUT", `/api/v1/present/session/${code}`, { state: { slide: 3, playing: true, interval: 10 }, deck: { slides: [{ k: "cover" }] } }, pTok); check("phone sends slides", r.s === 200 && r.data.v >= 2, r);
+    r = await call("GET", `/api/v1/present/tv/${code}?key=${key}&v=0`); check("tv receives slide + deck", r.data.status === "active" && r.data.state.slide === 3 && r.data.deck?.slides?.length === 1, r.data);
+    const v = r.data.v;
+    r = await call("GET", `/api/v1/present/tv/${code}?key=${key}&v=${v}`); check("no change -> tiny reply", r.data.v === v && !("state" in r.data), r.data);
+    r = await call("PUT", `/api/v1/present/session/${code}`, { state: { slide: 4 } }, pTok);
+    r = await call("GET", `/api/v1/present/tv/${code}?key=${key}&v=${v}`); check("slide change without resending deck", r.data.state.slide === 4 && r.data.deck === undefined, r.data);
+    const other = (await call("POST", "/api/auth/create", {}, "other@rbc.com")).data;
+    const otherUser = await db.authUser.findOne({ email: "other@rbc.com" });
+    await call("PATCH", `/api/auth/user/update/${otherUser._id}`, { permissions: ["present:read"] }, adminTok);
+    r = await call("PUT", `/api/v1/present/session/${code}`, { state: { slide: 0 } }, other); check("someone else cannot take over", r.s === 403, r);
+    r = await call("DELETE", `/api/v1/present/session/${code}`, null, pTok); check("presenter ends", r.s === 200, r);
+    r = await call("GET", `/api/v1/present/tv/${code}?key=${key}&v=0`); check("tv sees ended, slides cleared", r.data.status === "ended" && !r.data.deck, r.data);
+    r = await call("GET", "/api/v1/audit?area=" + encodeURIComponent("প্রেজেন্টেশন"), null, adminTok);
+    check("pairing logged, slide changes not", r.data.items.some((i) => i.path === "/api/v1/present/pair") && !r.data.items.some((i) => i.path.includes("/session/")), r.data.items?.map((i) => i.path));
+    await call("PUT", "/api/v1/present/config", { sections: {} }, adminTok);
+    // Website cast: anyone, no login
+    const wcall = async (method, url, body, tok) => { const rr = await fetch(base + url, { method, headers: { "content-type": "application/json", ...(tok ? { "x-cast-token": tok } : {}) }, body: body ? JSON.stringify(body) : undefined }); const t = await rr.text(); let d; try { d = JSON.parse(t); } catch { d = t; } return { s: rr.status, data: d }; };
+    r = await call("POST", "/api/v1/present/tv", {}); const w = r.data;
+    r = await wcall("POST", `/api/v1/present/tv/000000/web`, {}); check("cast: wrong code -> 404", r.s === 404, r);
+    r = await wcall("POST", `/api/v1/present/tv/${w.code}/web`, { name: "ফোন", path: "/upcomming" }); check("cast: anyone pairs without login", r.s === 201 && r.data.token.length === 48 && r.data.path === "/upcomming", r);
+    const ct = r.data.token;
+    r = await call("GET", `/api/v1/present/tv/${w.code}?key=${w.key}&v=-1`); check("cast: tv gets web state", r.data.status === "active" && r.data.state.mode === "web" && r.data.state.path === "/upcomming" && !r.data.deck, r.data);
+    r = await wcall("POST", `/api/v1/present/tv/${w.code}/web`, {}); check("cast: second phone blocked", r.s === 409, r);
+    r = await wcall("PUT", `/api/v1/present/tv/${w.code}/web`, { cmd: { t: "by", dy: 600 } }, "x".repeat(48)); check("cast: wrong token rejected", r.s === 403, r);
+    r = await wcall("PUT", `/api/v1/present/tv/${w.code}/web`, { cmd: { t: "by", dy: 600 } }); check("cast: no token rejected", r.s === 403, r);
+    for (const bad of ["/dashboard", "/earn-view", "//evil.com", "https://evil.com", "/pujacalculation/details/1", "/present?pair=1", "javascript:alert(1)"]) {
+      r = await wcall("PUT", `/api/v1/present/tv/${w.code}/web`, { path: bad }, ct); check(`cast: blocked path ${bad}`, r.s === 400, r);
+    }
+    r = await wcall("PUT", `/api/v1/present/tv/${w.code}/web`, { path: "/posts/all", zoom: 1.5 }, ct); check("cast: change page + zoom", r.s === 200 && r.data.path === "/posts/all" && r.data.zoom === 1.5, r);
+    r = await wcall("PUT", `/api/v1/present/tv/${w.code}/web`, { cmd: { t: "by", dy: 99999 } }, ct);
+    r = await wcall("PUT", `/api/v1/present/tv/${w.code}/web`, { cmd: { t: "rm -rf" } }, ct); check("cast: unknown command rejected", r.s === 400, r);
+    r = await call("GET", `/api/v1/present/tv/${w.code}?key=${w.key}&v=0&at=${encodeURIComponent("/posts/all")}&pos=42`);
+    check("cast: tv receives scroll command (clamped)", r.data.state.path === "/posts/all" && r.data.state.cmds.some((c) => c.t === "by" && c.dy === 5000), r.data.state);
+    await new Promise((ok) => setTimeout(ok, 150));
+    r = await wcall("GET", `/api/v1/present/tv/${w.code}/web`, null, ct); check("cast: phone sees tv online + position", r.s === 200 && r.data.tvOnline && r.data.tvAt === "/posts/all" && r.data.tvPos === 42, r.data);
+    r = await call("POST", "/api/v1/present/pair", { code: w.code }, pTok); check("cast: presenter cannot grab an active cast", r.s === 409, r);
+    r = await wcall("DELETE", `/api/v1/present/tv/${w.code}/web`, null, ct); check("cast: phone stops", r.s === 200, r);
+    r = await call("GET", `/api/v1/present/tv/${w.code}?key=${w.key}&v=0`); check("cast: tv back to code screen", r.data.status === "waiting" && !r.data.state, r.data);
+    r = await wcall("PUT", `/api/v1/present/tv/${w.code}/web`, { cmd: { t: "top" } }, ct); check("cast: old token dead after stop", r.s === 403, r);
+  }
   r = await call("GET", "/api/v1/daily/wish?key=wrong"); check("wrong cron key", r.s === 401, r);
   r = await call("GET", "/nope"); check("404 json", r.s === 404, r);
   console.log(fails ? `${fails} FAILED` : "ALL PASSED");

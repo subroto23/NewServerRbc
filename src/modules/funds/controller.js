@@ -23,7 +23,9 @@ const Items = db.collection("fundItems");
 const Pledges = db.collection("fundPledges");
 const Entries = db.collection("fundEntries");
 
-const KINDS = ["income", "expense", "advance", "refund", "out"];
+const KINDS = ["income", "expense", "advance", "refund", "out", "handover"];
+// পরিমাণের একক: ওজন গ্রামে, তরল মিলিলিটারে যোগ হয় (১ কেজি + ৫০০ গ্রাম = ১.৫ কেজি)
+const UNITS = { "কেজি": ["mass", 1000], "গ্রাম": ["mass", 1], "মণ": ["mass", 40000], "লিটার": ["vol", 1000], "মিলি": ["vol", 1] };
 const SOURCES = { chada: "গ্রামবাসীর চাঁদা", guest: "অতিথির অনুদান", pronami: "প্রণামী", sponsor: "স্পন্সর", transfer: "অন্য তহবিল থেকে", other: "অন্যান্য" };
 const METHODS = ["cash", "bkash", "nagad", "bank", "other"];
 const STATUSES = ["planning", "active", "closed"];
@@ -95,7 +97,7 @@ const LABELS = {
   title: "নাম", description: "বিবরণ", place: "স্থান", startDate: "শুরুর তারিখ", endDate: "শেষের তারিখ", status: "অবস্থা", visibility: "কারা দেখবেন",
   openingBalance: "শুরুর জমা", managers: "ম্যানেজার", assistants: "সহকারী", committee: "কমিটি",
   kind: "ধরন", amount: "পরিমাণ", date: "তারিখ", party: "নাম/পক্ষ", note: "নোট", method: "মাধ্যম", receipt: "রশিদ", source: "আয়ের উৎস",
-  sourceLabel: "উৎসের নাম", itemId: "খাত", category: "খাত", pledgeId: "ধার্য চাঁদা", advanceId: "অগ্রিম", qty: "পরিমাণ (জিনিস)",
+  sourceLabel: "উৎসের নাম", holder: "টাকা কার হাতে", toHolder: "যাঁর হাতে দেওয়া হলো", qtyNum: "পরিমাণ", qtyUnit: "একক", openingHolder: "শুরুর টাকা কার কাছে", itemId: "খাত", category: "খাত", pledgeId: "ধার্য চাঁদা", advanceId: "অগ্রিম", qty: "পরিমাণ (জিনিস)",
   name: "নাম", group: "দল", unit: "একক", unitPrice: "একক দাম", budget: "বাজেট", done: "সম্পন্ন", phone: "ফোন", rejectReason: "বাতিলের কারণ",
 };
 const show = (v) => {
@@ -124,8 +126,27 @@ const computeTotals = (event, entries, items, pledges) => {
   const byPledge = {};
   const adv = {};
   const daily = {};
+  // কার হাতে কত টাকা: আয় ও ফেরত হাতে আসে; খরচ, অগ্রিম ও অন্যত্র পাঠানো হাত থেকে যায়; হস্তান্তরে এক হাত থেকে আরেক হাতে
+  const NOBODY = "নির্দিষ্ট নয়";
+  const hands = {};
+  const hand = (name) => (hands[name || NOBODY] ||= { name: name || NOBODY, in: 0, out: 0, received: 0, spent: 0, given: 0, taken: 0 });
+  if (Number(event.openingBalance)) hand(s(event.openingHolder, 120)).in += Number(event.openingBalance);
   for (const e of entries) {
     const a = Number(e.amount) || 0;
+    if (e.kind === "handover") {
+      hand(e.holder).out += a;
+      hand(e.holder).given += a;
+      hand(e.toHolder).in += a;
+      hand(e.toHolder).taken += a;
+      continue;
+    }
+    if (e.kind === "income" || e.kind === "refund") {
+      hand(e.holder).in += a;
+      hand(e.holder).received += a;
+    } else if (!(e.kind === "expense" && e.advanceId)) {
+      hand(e.holder).out += a;
+      hand(e.holder).spent += a;
+    }
     const d = (daily[e.date] ||= { date: e.date, income: 0, expense: 0 });
     if (e.kind === "income") {
       t.income += a;
@@ -137,8 +158,13 @@ const computeTotals = (event, entries, items, pledges) => {
       t.expense += a;
       d.expense += a;
       const key = e.itemId ? String(e.itemId) : "none";
-      (byItem[key] ||= { spent: 0, count: 0 }).spent += a;
-      byItem[key].count += 1;
+      const bi = (byItem[key] ||= { spent: 0, count: 0, qty: {} });
+      bi.spent += a;
+      bi.count += 1;
+      if (e.qtyNum) {
+        const [fam, mul] = UNITS[e.qtyUnit] || [e.qtyUnit || "একক", 1];
+        bi.qty[fam] = (bi.qty[fam] || 0) + e.qtyNum * mul;
+      }
       if (e.advanceId) (adv[e.advanceId] ||= { spent: 0, refund: 0 }).spent += a;
       else t.cashOut += a;
     } else if (e.kind === "advance") {
@@ -167,9 +193,9 @@ const computeTotals = (event, entries, items, pledges) => {
   t.advanceOwed = advances.reduce((x, a) => x + Math.max(0, -a.left), 0);
 
   const itemRows = items.map((i) => {
-    const u = byItem[String(i._id)] || { spent: 0, count: 0 };
+    const u = byItem[String(i._id)] || { spent: 0, count: 0, qty: {} };
     const budget = Number(i.budget) || 0;
-    return { ...i, spent: u.spent, payments: u.count, left: budget - u.spent, over: budget > 0 && u.spent > budget };
+    return { ...i, spent: u.spent, payments: u.count, bought: u.qty, left: budget - u.spent, over: budget > 0 && u.spent > budget };
   });
   t.budget = itemRows.reduce((x, i) => x + (Number(i.budget) || 0), 0);
   t.unbudgeted = byItem.none?.spent || 0;
@@ -188,6 +214,7 @@ const computeTotals = (event, entries, items, pledges) => {
     items: itemRows,
     pledges: pledgeRows,
     advances,
+    holders: Object.values(hands).map((h) => ({ ...h, balance: h.in - h.out })).filter((h) => h.in || h.out).sort((a, b) => b.balance - a.balance),
     daily: Object.values(daily).sort((a, b) => a.date.localeCompare(b.date)),
   };
 };
@@ -202,6 +229,7 @@ const publicEvent = (event, me) => ({
   status: event.status,
   visibility: event.visibility,
   openingBalance: event.openingBalance,
+  openingHolder: event.openingHolder || "",
   committee: event.committee || [],
   managers: (event.managers || []).map((p) => ({ name: p.name, ...(me.member ? { email: p.email } : {}) })),
   assistants: (event.assistants || []).map((p) => ({ name: p.name, ...(me.member ? { email: p.email } : {}) })),
@@ -225,6 +253,7 @@ const readEventBody = (b, partial) => {
     out.openingBalance = money(b.openingBalance || 0);
     if (Number.isNaN(out.openingBalance)) throw createHttpError(400, "শুরুর জমা সঠিক নয়");
   }
+  if (b.openingHolder !== undefined) out.openingHolder = s(b.openingHolder, 120);
   if (b.managers !== undefined) out.managers = people(b.managers);
   if (b.assistants !== undefined) out.assistants = people(b.assistants, 60);
   if (b.committee !== undefined) out.committee = committee(b.committee);
@@ -346,7 +375,22 @@ const readEntry = async (event, b) => {
     pledgeId: null,
     advanceId: null,
     qty: s(b.qty, 40),
+    qtyNum: null,
+    qtyUnit: "",
+    holder: s(b.holder, 120),
+    toHolder: "",
   };
+  if (b.qtyNum !== undefined && b.qtyNum !== "" && b.qtyNum !== null) {
+    const q = money(b.qtyNum);
+    if (Number.isNaN(q)) throw createHttpError(400, "পরিমাণ সঠিক নয়");
+    e.qtyNum = q;
+    e.qtyUnit = s(b.qtyUnit, 20);
+  }
+  if (kind === "handover") {
+    e.toHolder = s(b.toHolder, 120);
+    if (!e.holder || !e.toHolder) throw createHttpError(400, "কার কাছ থেকে কার কাছে টাকা গেল, দুটো নামই দিন");
+    if (e.holder === e.toHolder) throw createHttpError(400, "একই মানুষের কাছে হস্তান্তর হয় না");
+  }
   if (kind === "income") {
     e.source = SOURCES[b.source] ? b.source : "other";
     e.sourceLabel = s(b.sourceLabel, 80);
@@ -389,11 +433,13 @@ const listEntries = async (req, res, next) => {
     if (oid(req.query.itemId)) f.itemId = oid(req.query.itemId);
     if (oid(req.query.pledgeId)) f.pledgeId = oid(req.query.pledgeId);
     if (oid(req.query.advanceId)) f.$or = [{ advanceId: oid(req.query.advanceId) }, { _id: oid(req.query.advanceId) }];
+    const hq = s(req.query.holder, 120);
+    if (hq) (f.$and ||= []).push({ $or: [{ holder: hq }, { toHolder: hq }] });
     if (req.query.mine === "1" && req.user) f["createdBy.email"] = req.user.email.toLowerCase();
     const q = s(req.query.q, 80);
     if (q) {
       const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-      f.$and = [{ $or: [{ party: rx }, { note: rx }, { category: rx }, { sourceLabel: rx }] }];
+      (f.$and ||= []).push({ $or: [{ party: rx }, { note: rx }, { category: rx }, { sourceLabel: rx }, { holder: rx }, { toHolder: rx }] });
     }
     const limit = Math.min(500, Math.max(1, parseInt(req.query.limit, 10) || 100));
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);

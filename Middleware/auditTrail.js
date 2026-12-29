@@ -25,12 +25,13 @@ const AREAS = [
   [/^\/api\/v1\/(sms|push)/, "বার্তা ও নোটিফিকেশন"],
   [/^\/api\/v1\/google-meet/, "গুগল মিট"],
   [/^\/api\/v1\/app-(posts|comment)/, "অ্যাপ পোস্ট"],
+  [/^\/api\/v1\/present/, "প্রেজেন্টেশন"],
 ];
 // Finance-related areas: shown under "আর্থিক" in the log.
 const FINANCE = new Set(["আয়", "ব্যয়", "মাসিক চাঁদা", "বকেয়া", "পূজার প্রণামী", "পূজার হিসাব"]);
 
 // Too noisy or not a real change.
-const SKIP = [/^\/api\/v1\/uploads/, /^\/api\/auth\/create$/, /^\/api\/v1\/notification$/, /^\/api\/v1\/chat\/notification$/, /^\/api\/v1\/audit/];
+const SKIP = [/^\/api\/v1\/uploads/, /^\/api\/auth\/create$/, /^\/api\/v1\/notification$/, /^\/api\/v1\/chat\/notification$/, /^\/api\/v1\/audit/, /^\/api\/v1\/present\/(tv|session)/];
 
 const VERB = { POST: "যোগ", PUT: "এডিট", PATCH: "এডিট", DELETE: "মোছা" };
 

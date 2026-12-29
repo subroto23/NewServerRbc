@@ -120,6 +120,9 @@ const RESOURCES = [
     },
   },
   { key: "meet", group: "সাইট সেটিংস", label: "গুগল মিট লিংক", api: { update: [["POST", /^\/api\/v1\/google-meet$/]] } },
+
+  // প্রেজেন্টেশন: টিভি/প্রজেক্টরে আয়-ব্যয়, তুলনা ও পূজার হিসাব দেখানো। কোন অংশ দেখানো যাবে তা সুপার এডমিন ঠিক করেন।
+  { key: "present", group: "প্রেজেন্টেশন", label: "প্রেজেন্টেশন (টিভি ও স্লাইড)", api: { read: [] } },
 ];
 
 const BY_RESOURCE = Object.fromEntries(RESOURCES.map((r) => [r.key, r]));

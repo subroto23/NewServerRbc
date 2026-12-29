@@ -90,6 +90,20 @@ const ROOT = path.join(__dirname, "..");
   r = await call("DELETE", `${F}/entries/${guest}`, null, boss); check("entries can never be deleted", r.s === 404, r);
   r = await call("GET", F); check("rejected removed from totals", r.data.payload.totals.income === 5500, r.data.payload.totals);
 
+  // টাকা কার হাতে, হস্তান্তর, আর একই জিনিস কয়েকবারে কেনা
+  r = await call("POST", `${F}/items`, { name: "কাঁচা মরিচ" }, mgr); const morich = r.data.payload[0]._id;
+  await call("POST", `${F}/entries`, { kind: "income", amount: 10000, source: "guest", holder: "বাদল", date: "2026-10-09" }, mgr);
+  await call("POST", `${F}/entries`, { kind: "handover", amount: 3000, holder: "বাদল", toHolder: "সুব্রত", date: "2026-10-09" }, mgr);
+  await call("POST", `${F}/entries`, { kind: "expense", amount: 100, itemId: morich, qtyNum: 1, qtyUnit: "কেজি", holder: "সুব্রত", date: "2026-10-10" }, mgr);
+  await call("POST", `${F}/entries`, { kind: "expense", amount: 89, itemId: morich, qtyNum: 500, qtyUnit: "গ্রাম", holder: "সুব্রত", date: "2026-10-12" }, mgr);
+  r = await call("POST", `${F}/entries`, { kind: "handover", amount: 5, holder: "বাদল" }, mgr); check("handover needs both names", r.s === 400, r);
+  r = await call("GET", F); { const o2 = r.data.payload; const m = o2.items.find((i) => i.name === "কাঁচা মরিচ");
+    check("quantities add up across units", m.spent === 189 && m.bought.mass === 1500 && m.payments === 2, m);
+    const h = Object.fromEntries(o2.holders.map((x) => [x.name, x.balance]));
+    check("money in each hand", h["বাদল"] === 7000 && h["সুব্রত"] === 2811, o2.holders);
+    check("handover does not change fund total", o2.totals.income === 15500, o2.totals); }
+  r = await call("GET", `${F}/entries?holder=${encodeURIComponent("সুব্রত")}`); check("filter by holder", r.data.payload.total === 3, r.data.payload.total);
+
   r = await call("PATCH", F, { visibility: "team" }, asst); check("assistant cannot change event", r.s === 403, r);
   r = await call("PATCH", F, { visibility: "team" }, mgr); check("manager can change event", r.s === 200, r);
   r = await call("GET", F); check("team-only hidden from public", r.s === 401, r);

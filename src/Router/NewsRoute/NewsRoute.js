@@ -1,6 +1,7 @@
 const express = require("express");
 const newsPostController = require("../../Controller/NewsController/NewsPostController");
 const newsGetController = require("../../Controller/NewsController/NewsGetController");
+const newsListController = require("../../Controller/NewsController/NewsListController");
 const newsIdBasedController = require("../../Controller/NewsController/NewsIdSearched");
 const newsUpdateController = require("../../Controller/NewsController/NewsUpdateController");
 const NewsDeleteController = require("../../Controller/NewsController/NewsDeleteController");
@@ -19,6 +20,7 @@ const contributors = requireRole(ACCESS.contributors);
 const ownerOrManager = ownerOrRole(NewsModel, ACCESS.cadaManagers);
 
 NewsRoute.get("/view", newsGetController);
+NewsRoute.get("/list", newsListController); // হালকা, পাতা-ভিত্তিক তালিকা (/:id এর আগে থাকতে হবে)
 NewsRoute.get("/user/posts", VerifyToken, UserGetControllerPost);
 NewsRoute.get("/:id", newsIdBasedController);
 NewsRoute.post("/create", contributors, revalidateAfter("news"), newsPostController);

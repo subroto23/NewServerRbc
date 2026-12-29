@@ -51,7 +51,7 @@ app.use(
       return callback(null, false);
     },
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Cast-Token"],
     maxAge: 86400,
   }),
 );
@@ -61,6 +61,8 @@ app.use(express.json({ limit: "2mb" }));
 app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 app.use(cookieParser());
 app.use(sanitizeInput);
+// টিভির পর্দা প্রতি সেকেন্ডে স্লাইড বদল দেখে, তাই সাধারণ সীমার বাইরে (নিজস্ব সীমা আছে)
+app.use("/api/v1/present/tv", require("./modules/present/route").tvRouter);
 app.use(apiLimiter);
 // কে কখন কী পরিবর্তন করেছে, সব লেখা থাকে
 app.use(require("../Middleware/auditTrail"));
@@ -138,6 +140,7 @@ app.use("/api/v1/documents", require("./modules/documents/route"));
 // রোল ও অনুমতি, এবং কার্যক্রমের ইতিহাস (শুধু সুপার অ্যাডমিন)
 app.use("/api/v1/roles", require("./modules/access/route").rolesRoute);
 app.use("/api/v1/audit", require("./modules/access/route").auditRoute);
+app.use("/api/v1/present", require("./modules/present/route").presentRouter);
 
 app.use(notFound);
 app.use(errorHandler);

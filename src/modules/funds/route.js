@@ -22,6 +22,7 @@ const funds = express.Router();
 
 funds.get("/", optionalAuth, c.listEvents);
 funds.get("/campaigns", signedIn, c.campaignOptions);
+funds.get("/campaigns/:cid/names", signedIn, c.campaignNames);
 funds.post("/", requireRole(ACCESS.admin), writeLimiter, c.createEvent);
 // তৈরি ফর্দের তালিকা ও টিমের জন্য মানুষ খোঁজা ("/:id"-এর আগে থাকতে হবে)
 funds.get("/catalog", signedIn, c.catalog);

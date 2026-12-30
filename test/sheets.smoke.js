@@ -40,6 +40,18 @@ const fake = http.createServer((req, res) => {
       });
       return send(200, { replies });
     }
+    if (p === "/S/values:batchGet" && req.method === "GET") {
+      // আসল Google-এর মতো: পুরো ট্যাব ('নাম') বা এক ঘর ('নাম'!A2)
+      const valueRanges = u.searchParams.getAll("ranges").map((r) => {
+        const m = r.match(/^'(.+)'(?:!([A-Z]+)(\d+))?$/);
+        if (!m || !sheet.has(m[1])) return { range: r };
+        const rows = sheet.get(m[1]);
+        if (!m[2]) return { range: r, values: rows };
+        const v = rows[Number(m[3]) - 1]?.[colNum(m[2]) - 1];
+        return { range: r, values: v === undefined ? undefined : [[v]] };
+      });
+      return send(200, { valueRanges });
+    }
     if (p === "/S/values:batchUpdate") {
       for (const d of j.data) { const { title } = parseRange(d.range); const g = gridOf.get(title); if (d.values.length > g.rows || Math.max(...d.values.map((r) => r.length)) > g.cols) return send(400, { error: { message: `Range ('${title}') exceeds grid limits` } }); }
       if (j.data.length > 6) fullWrites++;
@@ -147,6 +159,32 @@ const fake = http.createServer((req, res) => {
   await settle();
   check("burst of writes batched", calls - before < 40, calls - before);
 
-  server.close(); fake.close(); await db.client.close(); await rs.stop();
+  // ---- ডাটাবেজ বন্ধ: Google Sheet থেকে শুধু দেখা, লেখা বন্ধ, অঙ্ক হুবহু এক ----
+  r = await call("POST", `${F}/pronami`, { names: [{ name: "সুনীল দাস", amount: 500 }, { name: "রতন দাস", amount: 300 }] }, boss);
+  const camp = r.data.payload._id;
+  r = await call("GET", F, null, boss); const sunil = r.data.payload.pledges.find((p) => p.name === "সুনীল দাস")._id;
+  await call("POST", `${F}/pledges/${sunil}/pay`, { amount: 200, holder: "বাদল" }, boss);
+  await call("POST", `${F}/entries`, { kind: "expense", amount: 150, category: "ধূপ", holder: "বাদল" }, boss);
+  await call("PATCH", "/cada/campaigns/" + camp, { published: true }, boss);
+  st = await settle();
+  const live = (await call("GET", F, null, boss)).data.payload;
+  const liveList = (await call("GET", "/api/v1/funds", null, boss)).data.payload;
+  const liveCadas = (await call("GET", `/cada/details?campaign=${camp}`, null, boss)).data.payload;
+  await rs.stop();
+  db.markDown();
+  r = await call("GET", F, null, boss);
+  const fb = r.data.payload;
+  check("db down: fund read from sheet", r.s === 200 && r.data.fromBackup === true && Boolean(r.data.backupAt), { s: r.s, m: r.data.message });
+  check("db down: same totals", JSON.stringify(fb?.totals) === JSON.stringify(live.totals), { fb: fb?.totals, live: live.totals });
+  check("db down: same holders", JSON.stringify(fb?.holders) === JSON.stringify(live.holders), { fb: fb?.holders, live: live.holders });
+  check("db down: same pledges paid/due", JSON.stringify(fb?.pledges.map((p) => [p.name, p.amount, p.paid, p.due])) === JSON.stringify(live.pledges.map((p) => [p.name, p.amount, p.paid, p.due])), fb?.pledges);
+  r = await call("GET", "/api/v1/funds", null, boss);
+  check("db down: fund list same", r.s === 200 && JSON.stringify(r.data.payload.map((e) => [e._id, e.totals])) === JSON.stringify(liveList.map((e) => [e._id, e.totals])), r.data);
+  r = await call("GET", `/cada/details?campaign=${camp}`, null, boss);
+  check("db down: pronami list same", r.s === 200 && JSON.stringify(r.data.payload.map((x) => [x.name, x.fixedTk, x.paidTk])) === JSON.stringify(liveCadas.map((x) => [x.name, x.fixedTk, x.paidTk])), r.data);
+  r = await call("GET", `/cada/details?campaign=${camp}`, null, user); check("db down: permissions still apply", r.s === 403, r.s);
+  r = await call("POST", `${F}/entries`, { kind: "income", amount: 1 }, boss); check("db down: writes refused clearly (no double/lost money)", r.s === 503 && /লেখা যাবে না/.test(r.data.message), r.data);
+
+  server.close(); fake.close(); await db.client.close().catch(() => {});
   console.log(fails ? `\n${fails} FAILED` : "\nALL PASS"); process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

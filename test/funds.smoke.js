@@ -269,6 +269,20 @@ const ROOT = path.join(__dirname, "..");
   r = await call("PATCH", `${F2}/pronami`, { published: true, current: true }, boss); check("super admin publishes", r.s === 200 && r.data.payload.current, r);
   r = await call("GET", "/cada/campaigns", null, boss); { const c = r.data.payload.find((x) => x._id === camp2); check("pronami page links the fund", c?.current && c.fund?._id === id2, c); }
   r = await call("DELETE", `${F2}/pledges/${sunil}`, null, boss); check("cannot delete name with money", r.s === 409, r);
+  // কার হাতে জমা: আগে-পরে কত, রশিদ, হাত বদল
+  r = await call("GET", F2, null, mgr); const badolBefore = r.data.payload.holders.find((h) => h.name === "বাদল")?.balance || 0;
+  r = await call("POST", `${F2}/pledges/${sunil}/pay`, { amount: 150, holder: "বাদল", note: "রশিদ পরীক্ষা" }, mgr);
+  const payB = r.data.payload;
+  check("manager names the holder + snapshot", payB.holder === "বাদল" && payB.holderBefore === badolBefore && payB.holderAfter === badolBefore + 150, payB);
+  r = await call("POST", `${F2}/pledges/${sunil}/pay`, { amount: 10, holder: "বাদল" }, asst); check("assistant always holds himself", r.data.payload.holder === "asst", r.data.payload);
+  r = await call("GET", F2, null, mgr); check("holder balance follows pronami", (r.data.payload.holders.find((h) => h.name === "বাদল")?.balance || 0) === badolBefore + 150, r.data.payload.holders);
+  r = await call("GET", `${F2}/pledges/${sunil}/receipt?pay=${payB._id}`, null, asst);
+  { const rc = r.data.payload; check("receipt has event, dhorjo, history up to this payment, holder", r.s === 200 && rc.event === "কালী পূজা ২০২৭" && rc.fixed === 1000 && rc.payment.amount === 150 && rc.payment.holder === "বাদল" && rc.payment.paidBefore === 600 && rc.payment.paidAfter === 750 && rc.history.length === 4 && rc.payment.holderAfter === badolBefore + 150, rc); }
+  r = await call("PATCH", `${F2}/pledges/${sunil}/payments/${payB._id}`, { holder: "রতন" }, asst); check("assistant cannot move holder", r.s === 403, r.data);
+  r = await call("PATCH", `${F2}/pledges/${sunil}/payments/${payB._id}`, { holder: "রতন" }, mgr); check("manager moves holder", r.s === 200 && r.data.payload.holder === "রতন", r.data);
+  r = await call("GET", F2, null, mgr); check("money moved to new holder", r.data.payload.holders.find((h) => h.name === "রতন")?.balance === 150, r.data.payload.holders);
+  r = await call("GET", `/cada/details/${sunil}/receipt`, null, boss); check("pronami page receipt (latest)", r.s === 200 && r.data.payload.payment.amount === 10 && r.data.payload.event === "কালী পূজা ২০২৭", r.data.payload?.payment);
+  r = await call("GET", `/cada/campaigns/${camp2}/card`); check("public share card: totals only", r.s === 200 && r.data.payload.count >= 3 && r.data.payload.paid === 760 && !JSON.stringify(r.data.payload).includes("সুনীল"), r.data);
   r = await call("POST", `${F}/pronami`, { campaignId: camp2 }, mgr); check("list cannot join two funds", r.s === 409, r);
   r = await call("POST", "/api/v1/funds", { title: "কালী পূজা ২০২৮", managers: ["mgr@rbc.com"] }, boss);
   { const F3 = `/api/v1/funds/${r.data.payload._id}`;

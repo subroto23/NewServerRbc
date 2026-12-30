@@ -99,13 +99,102 @@ const addPayment = async (req, res, next) => {
     const cadaId = new ObjectId(req.params.id);
     const cada = await Cada.findOne({ _id: cadaId }, { projection: { campaignId: 1 } });
     if (cada) await require("./campaigns").assertOpen(cada.campaignId);
-    const payment = await recordPayment({ ...input, note: input.note || (minus ? "সংশোধন (বিয়োগ)" : ""), cadaId, user: req.user });
+    const extra = await holderSnapshot(cada?.campaignId, cleanText(req.body?.holder, 120) || req.user.name || req.user.email, input.amount);
+    const payment = await recordPayment({ ...input, note: input.note || (minus ? "সংশোধন (বিয়োগ)" : ""), cadaId, user: req.user, extra });
     if (!minus) notify(payment.name, payment.amount);
     return handleSuccess(res, {
       statusCode: 201,
       message: minus ? "বিয়োগ করা হয়েছে" : "জমা হয়েছে",
       payload: payment,
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * টাকা কার হাতে জমা হলো, আর জমার আগে-পরে তাঁর হাতে কত: জমার মুহূর্তের ছবি, রশিদে এটিই ছাপা হয়।
+ * তালিকাটি কোনো তহবিলে যুক্ত থাকলে সেই তহবিলের হিসাব থেকে হাতের টাকা আসে; না থাকলে শুধু নাম।
+ */
+const holderSnapshot = async (campaignId, holder, amount, fund = null) => {
+  const funds = require("../../modules/funds/controller");
+  const event = fund || (campaignId ? await funds.fundForCampaign(campaignId) : null);
+  if (!event) return { holder };
+  const before = await funds.holderCash(event, holder);
+  return { holder, fundId: event._id, holderBefore: before, holderAfter: round2(before + amount) };
+};
+
+/** একটি জমার রশিদ: কে, কত, কবে, কার হাতে, ধার্য, আগের সব জমা, কোন ইভেন্ট। payId না দিলে সর্বশেষ জমা। */
+const buildReceipt = async (cadaId, payId) => {
+  const cada = await Cada.findOne({ _id: cadaId });
+  if (!cada) throw createHttpError(404, "নামটি পাওয়া যায়নি");
+  const { pronamiCampaigns } = require("../../Dbconfig/DatabaseConfig");
+  const camp = cada.campaignId ? await pronamiCampaigns.findOne({ _id: cada.campaignId }, { projection: { name: 1, year: 1 } }) : null;
+  const event = cada.campaignId ? await require("../../modules/funds/controller").fundForCampaign(cada.campaignId) : null;
+  const all = await cadaPayments.find({ cadaId }).sort({ createdAt: 1 }).limit(500).toArray();
+  const pay = payId ? all.find((x) => String(x._id) === String(payId)) : all[all.length - 1];
+  if (payId && !pay) throw createHttpError(404, "জমাটি পাওয়া যায়নি");
+  const row = (x) => ({
+    _id: x._id,
+    amount: toNumber(x.amount),
+    date: x.date || "",
+    at: x.createdAt || null,
+    note: x.note || "",
+    holder: x.holder || x.createdBy?.name || x.createdBy?.email || "",
+    by: x.createdBy?.name || x.createdBy?.email || "",
+  });
+  const fixed = toNumber(cada.fixedTk);
+  const paid = toNumber(cada.paidTk);
+  // এই জমা পর্যন্ত ইতিহাস (পরে কিছু জমা হলে আগের রশিদে তা আসে না)
+  const upto = pay ? all.slice(0, all.indexOf(pay) + 1) : all;
+  const paidAfter = pay && pay.paidAfter !== undefined ? toNumber(pay.paidAfter) : upto.reduce((t, x) => t + toNumber(x.amount), 0);
+  return {
+    no: pay ? String(pay._id).slice(-6).toUpperCase() : "",
+    event: event?.title || (camp ? require("./campaigns").titleOf(camp) : "পূজার প্রণামী"),
+    list: camp ? require("./campaigns").titleOf(camp) : "",
+    place: event?.place || "",
+    person: { name: cada.name, group: cada.group || "", phone: cada.phone || "" },
+    fixed,
+    paidNow: paid,
+    payment: pay
+      ? { ...row(pay), paidBefore: pay.paidBefore !== undefined ? toNumber(pay.paidBefore) : round2(paidAfter - toNumber(pay.amount)), paidAfter, due: Math.max(0, round2(fixed - paidAfter)), holderBefore: pay.holderBefore ?? null, holderAfter: pay.holderAfter ?? null }
+      : null,
+    history: upto.map(row),
+    printedAt: new Date(),
+  };
+};
+
+/** GET /cada/details/:id/receipt?pay=ID */
+const receipt = async (req, res, next) => {
+  try {
+    const payId = ObjectId.isValid(String(req.query.pay || "")) ? new ObjectId(String(req.query.pay)) : null;
+    return handleSuccess(res, { message: "রশিদ", payload: await buildReceipt(new ObjectId(req.params.id), payId) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** টাকা কার হাতে জমা হয়েছে তা বদল (ম্যানেজার)। হিসাবের টাকা একই থাকে, শুধু হাত বদলায়; বদলের ইতিহাস থাকে। */
+const changeHolder = async ({ cadaId, payId, holder, user }) => {
+  const name = cleanText(holder, 120);
+  if (!name) throw createHttpError(400, "কার হাতে জমা, নামটি লিখুন");
+  const pay = await cadaPayments.findOne({ _id: payId, cadaId });
+  if (!pay) throw createHttpError(404, "জমাটি পাওয়া যায়নি");
+  const from = pay.holder || pay.createdBy?.name || "";
+  if (from === name) return { ...pay, holder: name };
+  await cadaPayments.updateOne(
+    { _id: payId },
+    { $set: { holder: name, updatedAt: new Date() }, $push: { holderHistory: { from, to: name, at: new Date(), by: { email: user.email, name: user.name || user.email } } } },
+  );
+  return { ...pay, holder: name };
+};
+
+/** PATCH /cada/details/:id/payments/:payId { holder } */
+const setHolder = async (req, res, next) => {
+  try {
+    if (!ObjectId.isValid(String(req.params.payId))) throw createHttpError(400, "ভুল জমা");
+    const p = await changeHolder({ cadaId: new ObjectId(req.params.id), payId: new ObjectId(String(req.params.payId)), holder: req.body?.holder, user: req.user });
+    return handleSuccess(res, { message: "জমার হাত বদল হয়েছে", payload: p });
   } catch (error) {
     next(error);
   }
@@ -164,4 +253,4 @@ const bulkAdd = async (req, res, next) => {
   }
 };
 
-module.exports = { recordPayment, addPayment, listPayments, notify, readPaymentInput, bulkAdd };
+module.exports = { recordPayment, addPayment, listPayments, notify, readPaymentInput, bulkAdd, holderSnapshot, buildReceipt, receipt, changeHolder, setHolder };

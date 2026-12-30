@@ -22,7 +22,13 @@ const ROOT = path.join(__dirname, "..");
   const app = require(path.join(ROOT, "src/app"));
   const server = app.listen(0); const base = `http://127.0.0.1:${server.address().port}`;
   const call = async (method, url, body, token) => {
-    const r = await fetch(base + url, { method, headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    let r = await fetch(base + url, { method, headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    // প্রতি মিনিটে লেখার সীমা (৬০টি) পেরোলে সীমা খোলা পর্যন্ত অপেক্ষা করে আবার পাঠানো
+    if (r.status === 429) {
+      const wait = Number(/reset=(\d+)/.exec(r.headers.get("ratelimit") || "")?.[1] || 60);
+      await new Promise((ok) => setTimeout(ok, (wait + 1) * 1000));
+      return call(method, url, body, token);
+    }
     const text = await r.text(); let data; try { data = JSON.parse(text); } catch { data = text; } return { s: r.status, data };
   };
   let fails = 0; const check = (name, cond, extra) => { console.log(cond ? "PASS" : "FAIL", name, cond ? "" : JSON.stringify(extra)); if (!cond) fails++; };
@@ -87,7 +93,14 @@ const ROOT = path.join(__dirname, "..");
   { const g = r.data.payload.items.find((x) => x._id === guest); const h = g.history.find((x) => x.action === "update");
     check("history keeps before/after", h && h.changes.some((c) => c.field === "amount" && c.from === 5000 && c.to === 5500), g.history);
     check("public history has no emails", !JSON.stringify(g).includes("@"), g); }
-  r = await call("DELETE", `${F}/entries/${guest}`, null, boss); check("entries can never be deleted", r.s === 404, r);
+  r = await call("DELETE", `${F}/entries/${guest}`, null, mgr); check("only super admin deletes entries", r.s === 403, r);
+  r = await call("DELETE", `${F}/entries/${guest}`, null, boss); check("super admin deletes entry", r.s === 200, r);
+  r = await call("GET", F); check("deleted entry leaves totals", r.data.payload.totals.income === 0, r.data.payload.totals);
+  r = await call("GET", `${F}/entries`, null, mgr); check("deleted entry not listed", !r.data.payload.items.some((x) => x._id === guest), r.data);
+  r = await call("PATCH", `${F}/entries/${guest}`, { note: "x" }, mgr); check("deleted entry cannot be edited", r.s === 404, r);
+  r = await call("GET", `${F}/trash`, null, mgr); check("trash is super admin only", r.s === 403, r);
+  r = await call("GET", `${F}/trash`, null, boss); check("trash lists entry", r.data.payload.some((x) => x.kind === "entry" && x._id === guest && x.amount === 5500), r.data);
+  r = await call("POST", `${F}/restore`, { kind: "entry", rid: guest }, boss); check("restore entry", r.s === 200, r);
   r = await call("GET", F); check("rejected removed from totals", r.data.payload.totals.income === 5500, r.data.payload.totals);
 
   // টাকা কার হাতে, হস্তান্তর, আর একই জিনিস কয়েকবারে কেনা
@@ -172,7 +185,7 @@ const ROOT = path.join(__dirname, "..");
 
   // তৈরি ফর্দ: প্রথমবার দুর্গাপূজার তালিকা বসে; টিমের যে কেউ যোগ করতে পারেন; ম্যানেজার বদলাতে/সরাতে পারেন
   r = await call("GET", "/api/v1/funds/catalog", null, asst); const cat = r.data.payload;
-  check("catalog seeded from 2024 list", cat.items.length === 118 && cat.lists[0] === "দুর্গাপূজা" && cat.can.add && !cat.can.edit, { n: cat.items?.length, can: cat.can });
+  check("catalog seeded and learns new names", cat.items.length > 118 && cat.items.some((i) => i.name === "কাঁচা মরিচ") && cat.lists[0] === "দুর্গাপূজা" && cat.can.add && !cat.can.edit, { n: cat.items?.length, can: cat.can });
   r = await call("POST", "/api/v1/funds/catalog", { group: "পূজার সামগ্রী", name: "নতুন ধূপ", unit: "প্যাকেট", price: 50 }, asst); check("member adds to catalog", r.s === 201, r.data);
   const dhup = r.data.payload[0]._id;
   r = await call("POST", "/api/v1/funds/catalog", { group: "বস্ত্র", name: "নতুন ধূপ" }, asst); check("catalog duplicate refused", r.s === 409, r.data);
@@ -191,8 +204,76 @@ const ROOT = path.join(__dirname, "..");
   r = await call("GET", F); check("team-only hidden from public", r.s === 401, r);
   r = await call("GET", F, null, stranger); check("team-only hidden from others", r.s === 403, r);
   r = await call("GET", "/api/v1/funds", null, asst); check("list shows my event", r.data.payload.length === 1 && r.data.payload[0].me.assistant, r);
-  r = await call("DELETE", F, null, boss); check("events can never be deleted", r.s === 404, r);
   r = await call("GET", F, null, mgr); check("event history recorded", r.data.payload.event.history.length === 5 && r.data.payload.event.history[4].changes[0].field === "visibility", r.data.payload.event.history);
+
+  // সুপার অ্যাডমিন: খরচ লেখা খাত ও ধার্য নাম মুছে ফেলা, ইভেন্ট লুকানো ও মুছে ফেলা, আবার ফিরিয়ে আনা
+  r = await call("DELETE", `${F}/items/${dhak}`, null, boss); check("super admin removes item even with spending", r.s === 200, r.data);
+  r = await call("GET", `${F}/trash`, null, boss); check("trash lists item", r.data.payload.some((x) => x.kind === "item" && x._id === dhak), r.data);
+  r = await call("POST", `${F}/restore`, { kind: "item", rid: dhak }, boss); check("restore item", r.s === 200, r.data);
+  r = await call("GET", F, null, mgr); check("item back in list", r.data.payload.items.some((i) => i._id === dhak), r.data.payload.items.length);
+  { const pl = r.data.payload.pledges[0];
+    r = await call("DELETE", `${F}/pledges/${pl._id}`, null, mgr); check("only super admin deletes pledge", r.s === 403, r);
+    r = await call("DELETE", `${F}/pledges/${pl._id}`, null, boss); check("super admin deletes pledge", r.s === 200, r);
+    r = await call("GET", F, null, mgr); check("deleted pledge gone", !r.data.payload.pledges.some((p) => p._id === pl._id), r.data.payload.pledges);
+    r = await call("POST", `${F}/restore`, { kind: "pledge", rid: pl._id }, boss); check("restore pledge", r.s === 200, r); }
+  r = await call("PATCH", `${F}/hidden`, { hidden: true }, mgr); check("only super admin hides", r.s === 403, r);
+  r = await call("PATCH", `${F}/hidden`, { hidden: true }, boss); check("super admin hides event", r.s === 200 && r.data.payload.hidden === true, r);
+  r = await call("GET", "/api/v1/funds", null, mgr); check("hidden event not listed for team", r.data.payload.length === 0, r.data);
+  r = await call("GET", F, null, mgr); check("hidden event closed for team", r.s === 404, r);
+  r = await call("GET", "/api/v1/funds", null, boss); check("super admin still sees hidden", r.data.payload.some((e) => e._id === id && e.hidden), r.data);
+  r = await call("PATCH", `${F}/hidden`, { hidden: false }, boss); r = await call("GET", F, null, mgr); check("unhide shows again", r.s === 200, r);
+  r = await call("DELETE", F, null, mgr); check("only super admin deletes events", r.s === 403, r);
+  r = await call("DELETE", F, null, boss); check("super admin deletes event", r.s === 200, r);
+  r = await call("GET", "/api/v1/funds", null, boss); check("deleted event leaves list", !r.data.payload.some((e) => e._id === id), r.data);
+  r = await call("GET", "/api/v1/funds/trash", null, boss); check("event in trash", r.data.payload.some((e) => e._id === id), r.data);
+  r = await call("POST", `${F}/restore`, { kind: "event" }, boss); check("restore event", r.s === 200, r);
+  r = await call("GET", F, null, mgr); check("restored event works", r.s === 200 && r.data.payload.event.history.some((h) => h.action === "delete") && r.data.payload.event.history.some((h) => h.action === "restore"), r.data);
+
+  // ফর্দের স্বাভাবিক একক
+  r = await call("POST", `${F}/items`, { items: [{ name: "ডাব নারকেল" }, { name: "ময়দা (লুচি)" }, { name: "নিজের একক", unit: "জোড়া" }] }, mgr);
+  check("default units guessed", r.data.payload.find((i) => i.name === "ডাব নারকেল")?.unit === "টি" && r.data.payload.find((i) => i.name === "ময়দা (লুচি)")?.unit === "কেজি" && r.data.payload.find((i) => i.name === "নিজের একক")?.unit === "জোড়া", r.data.payload);
+  r = await call("GET", "/api/v1/funds/catalog", null, mgr);
+  check("catalog gives units and rules", Array.isArray(r.data.payload.unitRules) && r.data.payload.items.find((i) => i.name === "ডাব নারকেল")?.unit === "টি", r.data.payload.unitRules?.length);
+
+  // প্রণামী: তহবিল থেকে তালিকা খোলা, ধার্য, বারবার জমা, বিয়োগ; প্রণামী পাতায় একই তথ্য
+  r = await call("POST", "/api/v1/funds", { title: "কালী পূজা ২০২৭", managers: ["mgr@rbc.com"], assistants: ["asst@rbc.com"] }, boss);
+  const id2 = r.data.payload._id; const F2 = `/api/v1/funds/${id2}`;
+  r = await call("POST", `${F2}/pledges`, { pledges: [{ name: "পুরনো নাম", amount: 700 }] }, mgr); check("own pledge before linking", r.s === 201, r);
+  r = await call("POST", `${F2}/pronami`, { names: ["সুনীল দাস", "রতন দাস", "পুরনো নাম"] }, asst); check("assistant cannot open pronami list", r.s === 403, r);
+  r = await call("POST", `${F2}/pronami`, { names: ["সুনীল দাস", "রতন দাস", "পুরনো নাম"] }, mgr); check("manager opens pronami list", r.s === 201 && r.data.payload.title === "কালী পূজা ২০২৭", r);
+  const camp2 = r.data.payload._id;
+  r = await call("GET", F2, null, mgr);
+  { const ps = r.data.payload.pledges;
+    check("names from village + own pledge moved", ps.length === 3 && ps.every((p) => p.linked) && ps.find((p) => p.name === "পুরনো নাম")?.amount === 700, ps);
+    check("new list not public until super admin says", r.data.payload.event.campaign.published === false, r.data.payload.event.campaign); }
+  const sunil = r.data.payload.pledges.find((p) => p.name === "সুনীল দাস")._id;
+  r = await call("PATCH", `${F2}/pledges/${sunil}`, { amount: 1000 }, mgr); check("set dhorjo in pronami list", r.s === 200 && (await db.Cada.findOne({ _id: new (require("mongodb").ObjectId)(sunil) })).fixedTk === 1000, r);
+  r = await call("POST", `${F2}/pledges`, { pledges: [{ name: "নতুন দাতা", amount: 200 }, { name: "রতন দাস", amount: 1 }] }, asst); check("add names into pronami list, dup skipped", r.s === 201 && r.data.skipped.length === 1, r.data);
+  r = await call("POST", `${F2}/pledges/${sunil}/pay`, { amount: 500 }, asst); check("assistant collects", r.s === 201, r);
+  r = await call("POST", `${F2}/pledges/${sunil}/pay`, { amount: "300", note: "দ্বিতীয় কিস্তি" }, mgr); check("pay again", r.s === 201, r);
+  r = await call("POST", `${F2}/pledges/${sunil}/pay`, { amount: 100, minus: true }, asst); check("assistant cannot subtract", r.s === 403, r);
+  r = await call("POST", `${F2}/pledges/${sunil}/pay`, { amount: 5000, minus: true }, mgr); check("cannot subtract below zero", r.s === 400, r);
+  r = await call("POST", `${F2}/pledges/${sunil}/pay`, { amount: 200, minus: true }, mgr); check("manager subtracts", r.s === 201, r);
+  r = await call("GET", F2, null, mgr);
+  { const p = r.data.payload.pledges.find((x) => x.name === "সুনীল দাস");
+    check("paid = 500 + 300 - 200", p.paid === 600 && p.due === 400, p);
+    check("fund income follows pronami", r.data.payload.totals.income === 600, r.data.payload.totals); }
+  r = await call("GET", `${F2}/entries?pledgeId=${sunil}`, null, mgr); check("payment history (3 rows)", r.data.payload.items.length === 3 && r.data.payload.items.some((x) => x.amount === -200), r.data.payload.items.map((x) => x.amount));
+  r = await call("GET", `/cada/details/${sunil}/payments`, null, boss); check("pronami page sees same payments", r.data.payload.cada.paidTk === 600 && r.data.payload.history.length === 3, r.data.payload?.cada);
+  r = await call("PATCH", `${F2}/pronami`, { published: true, current: true }, mgr); check("only super admin publishes on pronami page", r.s === 403, r);
+  r = await call("PATCH", `${F2}/pronami`, { published: true, current: true }, boss); check("super admin publishes", r.s === 200 && r.data.payload.current, r);
+  r = await call("GET", "/cada/campaigns", null, boss); { const c = r.data.payload.find((x) => x._id === camp2); check("pronami page links the fund", c?.current && c.fund?._id === id2, c); }
+  r = await call("DELETE", `${F2}/pledges/${sunil}`, null, boss); check("cannot delete name with money", r.s === 409, r);
+  r = await call("POST", `${F}/pronami`, { campaignId: camp2 }, mgr); check("list cannot join two funds", r.s === 409, r);
+
+  // চিরতরে মুছে ফেলা: কোথাও দেখা যায় না, ফেরানোও যায় না
+  r = await call("POST", `${F2}/purge`, {}, mgr); check("only super admin purges", r.s === 403, r);
+  r = await call("POST", `${F2}/purge`, {}, boss); check("super admin purges event", r.s === 200, r);
+  r = await call("GET", F2, null, boss); check("purged invisible even to super admin", r.s === 404, r);
+  r = await call("GET", "/api/v1/funds/trash", null, boss); check("purged not in trash", !r.data.payload.some((e) => e._id === id2), r.data);
+  r = await call("POST", `${F2}/restore`, {}, boss); check("purged cannot be restored", r.s === 404, r);
+  check("data kept in database", Boolean(await db.client.db("rbcDatabase").collection("fundEvents").findOne({ _id: new (require("mongodb").ObjectId)(id2), purged: true })));
+  r = await call("GET", "/cada/campaigns", null, boss); check("purged fund link gone from pronami page", !r.data.payload.find((x) => x._id === camp2)?.fund, r.data.payload);
 
   server.close(); await db.client.close(); await rs.stop();
   console.log(fails ? `\n${fails} FAILED` : "\nALL PASS"); process.exit(fails ? 1 : 0);

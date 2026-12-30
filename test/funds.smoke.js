@@ -129,13 +129,70 @@ const ROOT = path.join(__dirname, "..");
   r = await call("POST", `${F}/entries`, { kind: "income", amount: 100, pledgeId: String(ram) }, mgr); check("pronami chada must be entered in pronami list", r.s === 400, r);
   r = await call("PATCH", F, { campaignId: null }, mgr); r = await call("GET", F); check("unlink pronami list", r.data.payload.totals.income === before, r.data.payload.totals);
 
+
+  // ইউজারনেম: লগইনে নিজে থেকে তৈরি, অনন্য, বদলানো যায়, আগে থেকে থাকলে জানায়
+  r = await call("GET", "/api/auth/single/user", null, mgr); check("username created on login", r.data.username === "mgr", r.data);
+  const dup = await login("mgr@other.org");
+  r = await call("GET", "/api/auth/single/user", null, dup); check("username stays unique", r.data.username === "mgr2", r.data);
+  r = await call("GET", "/api/auth/username/check?u=MGR", null, dup); check("check says taken", r.data.payload.available === false && /আগে থেকেই আছে/.test(r.data.payload.message), r.data);
+  r = await call("GET", "/api/auth/username/check?u=a!", null, dup); check("check says invalid", r.data.payload.valid === false, r.data);
+  r = await call("PATCH", "/api/auth/username", { username: "mgr" }, dup); check("cannot take someone's username", r.s === 409, r);
+  r = await call("PATCH", "/api/auth/username", { username: "@Shyamal.Das" }, dup); check("set own username", r.s === 200 && r.data.payload.username === "shyamal.das", r);
+  r = await call("GET", "/api/auth/username/check?u=shyamal.das", null, dup); check("own username shown as mine", r.data.payload.mine === true && r.data.payload.available, r.data);
+  { const n = await db.authUser.countDocuments({ username: { $exists: false } }); check("every account has a username", n === 0, n); }
+
+  // টিমে ইউজারনেম দিয়ে যোগ; ভুল ইউজারনেম জানায়; ইমেইল কাউকে দেখানো হয় না
+  r = await call("GET", "/api/v1/funds/people?q=shy", null, mgr); check("manager finds people by username", r.data.payload[0]?.username === "shyamal.das" && !JSON.stringify(r.data).includes("@"), r.data);
+  r = await call("GET", "/api/v1/funds/people?q=shy", null, stranger); check("others cannot search people", r.s === 403, r);
+  r = await call("PATCH", F, { assistants: ["asst", "@nobody99"] }, mgr); check("unknown username rejected", r.s === 400 && /@nobody99/.test(r.data.message), r.data);
+  r = await call("PATCH", F, { assistants: ["asst", "@shyamal.das"] }, mgr); check("team by username", r.s === 200, r.data);
+  r = await call("GET", F, null, mgr); { const ev = r.data.payload.event;
+    check("team shows usernames", ev.assistants.some((p) => p.username === "shyamal.das") && ev.managers.some((p) => p.username === "mgr"), ev);
+    check("team shows no emails", !JSON.stringify({ m: ev.managers, a: ev.assistants }).includes("@rbc.com") && !JSON.stringify(ev.assistants).includes("other.org"), ev); }
+  r = await call("POST", `${F}/items`, { name: "চা পাতা" }, dup); check("new assistant can write", r.s === 201, r);
+  // অ্যাকাউন্ট ছাড়া পুরনো সদস্য: ইমেইল না দেখিয়ে ref দিয়ে রাখা যায়
+  await db.client.db("rbcDatabase").collection("fundEvents").updateOne({ _id: new (require("mongodb").ObjectId)(id) }, { $push: { assistants: { email: "old@gone.com", name: "" } } });
+  r = await call("GET", F, null, mgr); { const old = r.data.payload.event.assistants.find((p) => p.noAccount);
+    check("legacy member has ref, no email", old && old.ref && !JSON.stringify(old).includes("gone.com"), r.data.payload.event.assistants);
+    r = await call("PATCH", F, { assistants: [{ username: "asst" }, { username: "shyamal.das" }, { ref: old.ref }] }, mgr);
+    const ev = await db.client.db("rbcDatabase").collection("fundEvents").findOne({ _id: new (require("mongodb").ObjectId)(id) });
+    check("legacy member kept via ref", r.s === 200 && ev.assistants.length === 3 && ev.assistants.some((p) => p.email === "old@gone.com"), r.data); }
+
+  // ফর্দ: একই নাম আবার যোগ হয় না; সরানো যায় (খরচ না থাকলে); দলের নাম বদল
+  r = await call("POST", `${F}/items`, { name: "প্রতিমা " }, mgr); check("duplicate item refused", r.s === 409 && /আগে থেকেই আছে/.test(r.data.message), r.data);
+  r = await call("POST", `${F}/items`, { items: [{ name: "ঢাক" }, { name: "কাঁসর", group: "বাজনা" }, { name: "কাঁসর" }] }, mgr);
+  check("bulk skips duplicates", r.s === 201 && r.data.payload.length === 1 && r.data.skipped.length === 2, r.data);
+  const kasor = r.data.payload[0]._id;
+  r = await call("DELETE", `${F}/items/${dhak}`, null, mgr); check("item with spending cannot be removed", r.s === 409, r.data);
+  r = await call("DELETE", `${F}/items/${kasor}`, null, asst); check("assistant cannot remove others' item", r.s === 403, r.data);
+  r = await call("PATCH", `${F}/groups`, { from: "বাজনা", to: "ঢাক-বাজনা" }, mgr); check("rename group", r.data.payload?.changed === 1, r.data);
+  r = await call("DELETE", `${F}/items/${kasor}`, null, mgr); check("remove unused item", r.s === 200, r.data);
+  r = await call("GET", F, null, mgr); check("removed item hidden", !r.data.payload.items.some((i) => i.name === "কাঁসর"), r.data.payload.items.map((i) => i.name));
+  r = await call("POST", `${F}/items`, { name: "কাঁসর" }, mgr); check("removed name can be added again", r.s === 201, r.data);
+
+  // তৈরি ফর্দ: প্রথমবার দুর্গাপূজার তালিকা বসে; টিমের যে কেউ যোগ করতে পারেন; ম্যানেজার বদলাতে/সরাতে পারেন
+  r = await call("GET", "/api/v1/funds/catalog", null, asst); const cat = r.data.payload;
+  check("catalog seeded from 2024 list", cat.items.length === 118 && cat.lists[0] === "দুর্গাপূজা" && cat.can.add && !cat.can.edit, { n: cat.items?.length, can: cat.can });
+  r = await call("POST", "/api/v1/funds/catalog", { group: "পূজার সামগ্রী", name: "নতুন ধূপ", unit: "প্যাকেট", price: 50 }, asst); check("member adds to catalog", r.s === 201, r.data);
+  const dhup = r.data.payload[0]._id;
+  r = await call("POST", "/api/v1/funds/catalog", { group: "বস্ত্র", name: "নতুন ধূপ" }, asst); check("catalog duplicate refused", r.s === 409, r.data);
+  r = await call("POST", "/api/v1/funds/catalog", { name: "x" }, stranger); check("outsider cannot add to catalog", r.s === 403, r.data);
+  r = await call("PATCH", `/api/v1/funds/catalog/${dhup}`, { price: 60 }, asst); check("assistant cannot edit catalog", r.s === 403, r.data);
+  r = await call("PATCH", `/api/v1/funds/catalog/${dhup}`, { price: 60 }, mgr); check("manager edits catalog", r.s === 200 && r.data.payload.price === 60, r.data);
+  r = await call("POST", "/api/v1/funds/catalog", { list: "কালীপূজা", group: "প্রতিমা", name: "প্রতিমা" }, mgr); check("new list for another puja", r.s === 201, r.data);
+  r = await call("GET", "/api/v1/funds/catalog", null, mgr); check("lists include new puja", r.data.payload.lists.join() === "দুর্গাপূজা,কালীপূজা", r.data.payload.lists);
+  r = await call("PATCH", "/api/v1/funds/catalog-group", { list: "কালীপূজা", from: "প্রতিমা", to: "মূর্তি" }, mgr); check("rename catalog group", r.data.payload?.changed === 1, r.data);
+  r = await call("DELETE", `/api/v1/funds/catalog/${dhup}`, null, mgr); check("manager removes from catalog", r.s === 200, r.data);
+  r = await call("POST", `${F}/items`, { name: "বিশেষ ফুল", group: "পূজার সামগ্রী", budget: 300, saveToCatalog: true }, asst); check("item saved to catalog too", r.s === 201, r.data);
+  r = await call("GET", "/api/v1/funds/catalog", null, asst); check("catalog got the item", r.data.payload.items.some((i) => i.name === "বিশেষ ফুল" && i.price === 300 && i.group === "পূজার সামগ্রী"), r.data.payload.items.length);
+
   r = await call("PATCH", F, { visibility: "team" }, asst); check("assistant cannot change event", r.s === 403, r);
   r = await call("PATCH", F, { visibility: "team" }, mgr); check("manager can change event", r.s === 200, r);
   r = await call("GET", F); check("team-only hidden from public", r.s === 401, r);
   r = await call("GET", F, null, stranger); check("team-only hidden from others", r.s === 403, r);
   r = await call("GET", "/api/v1/funds", null, asst); check("list shows my event", r.data.payload.length === 1 && r.data.payload[0].me.assistant, r);
   r = await call("DELETE", F, null, boss); check("events can never be deleted", r.s === 404, r);
-  r = await call("GET", F, null, mgr); check("event history recorded", r.data.payload.event.history.length === 4 && r.data.payload.event.history[3].changes[0].field === "visibility", r.data.payload.event.history);
+  r = await call("GET", F, null, mgr); check("event history recorded", r.data.payload.event.history.length === 5 && r.data.payload.event.history[4].changes[0].field === "visibility", r.data.payload.event.history);
 
   server.close(); await db.client.close(); await rs.stop();
   console.log(fails ? `\n${fails} FAILED` : "\nALL PASS"); process.exit(fails ? 1 : 0);

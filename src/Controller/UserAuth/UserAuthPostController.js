@@ -4,6 +4,7 @@ const admin = require("../../lib/firebaseAdmin");
 const { authUser } = require("../../Dbconfig/DatabaseConfig");
 const { authAccessKey, accessTokenTtl } = require("../../secret");
 const { TOKEN_ISSUER } = require("../../../Middleware/verifyToken");
+const { ensureUsername } = require("../../lib/username");
 
 const cleanName = (value) =>
   typeof value === "string" ? value.replace(/[<>]/g, "").trim().slice(0, 80) : "";
@@ -46,6 +47,8 @@ const UserAuthPostController = async (req, res, next) => {
     );
 
     if (account.disabled) throw createHttpError(403, "অ্যাকাউন্টটি বন্ধ করা হয়েছে");
+    // নতুন অ্যাকাউন্টে ইমেইল থেকে একটি অনন্য ইউজারনেম (পরে নিজে বদলানো যায়)
+    if (!account.username) await ensureUsername(account);
 
     const token = jwt.sign(
       { email: account.email, name: account.name, role: account.role },

@@ -23,6 +23,13 @@ const funds = express.Router();
 funds.get("/", optionalAuth, c.listEvents);
 funds.get("/campaigns", signedIn, c.campaignOptions);
 funds.post("/", requireRole(ACCESS.admin), writeLimiter, c.createEvent);
+// তৈরি ফর্দের তালিকা ও টিমের জন্য মানুষ খোঁজা ("/:id"-এর আগে থাকতে হবে)
+funds.get("/catalog", signedIn, c.catalog);
+funds.post("/catalog", signedIn, writeLimiter, c.catalogAdd);
+funds.patch("/catalog-group", signedIn, writeLimiter, c.catalogGroup);
+funds.patch("/catalog/:cid", signedIn, writeLimiter, c.catalogEdit);
+funds.delete("/catalog/:cid", signedIn, writeLimiter, c.catalogRemove);
+funds.get("/people", signedIn, c.findPeople);
 funds.get("/:id", optionalAuth, c.overview);
 funds.patch("/:id", signedIn, writeLimiter, c.updateEvent);
 
@@ -33,6 +40,8 @@ funds.post("/:id/review", signedIn, writeLimiter, c.review);
 
 funds.post("/:id/items", signedIn, writeLimiter, c.createItem);
 funds.patch("/:id/items/:iid", signedIn, writeLimiter, c.updateItem);
+funds.delete("/:id/items/:iid", signedIn, writeLimiter, c.removeItem);
+funds.patch("/:id/groups", signedIn, writeLimiter, c.renameGroup);
 
 funds.post("/:id/pledges", signedIn, writeLimiter, c.createPledge);
 funds.patch("/:id/pledges/:pid", signedIn, writeLimiter, c.updatePledge);

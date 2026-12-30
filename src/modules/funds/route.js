@@ -46,6 +46,9 @@ funds.post("/:id/entries", signedIn, writeLimiter, c.createEntry);
 funds.patch("/:id/entries/:eid", signedIn, writeLimiter, c.updateEntry);
 funds.delete("/:id/entries/:eid", signedIn, writeLimiter, c.removeEntry);
 funds.post("/:id/review", signedIn, writeLimiter, c.review);
+// একজনের হাতের টাকার বিবরণী (ম্যানেজার সবারটা, সহকারী নিজেরটা) ও ক্যাশ মেলানো (ম্যানেজার)
+funds.get("/:id/statement", signedIn, c.statement);
+funds.post("/:id/cash-checks", signedIn, writeLimiter, c.cashCheck);
 
 funds.post("/:id/items", signedIn, writeLimiter, c.createItem);
 funds.patch("/:id/items/:iid", signedIn, writeLimiter, c.updateItem);

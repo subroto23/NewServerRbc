@@ -102,6 +102,13 @@ async function ensureIndexes() {
     customRoles.createIndex({ slug: 1 }, { unique: true, sparse: true }),
     authUser.createIndex({ username: 1 }, { unique: true, partialFilterExpression: { username: { $type: "string" } } }),
     client.db("rbcDatabase").collection("fundCatalog").createIndex({ list: 1, group: 1, order: 1 }),
+    // প্রতিটি অনুরোধে লগইন যাচাই ইমেইল দিয়ে; তহবিলের সব পড়া eventId দিয়ে
+    authUser.createIndex({ email: 1 }),
+    client.db("rbcDatabase").collection("fundEntries").createIndex({ eventId: 1, status: 1, date: -1 }),
+    client.db("rbcDatabase").collection("fundEntries").createIndex({ eventId: 1, itemId: 1 }),
+    client.db("rbcDatabase").collection("fundItems").createIndex({ eventId: 1, order: 1 }),
+    client.db("rbcDatabase").collection("fundPledges").createIndex({ eventId: 1, name: 1 }),
+    client.db("rbcDatabase").collection("fundEvents").createIndex({ campaignId: 1 }),
   ]);
 }
 

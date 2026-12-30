@@ -10,6 +10,8 @@
  *     advance কাউকে খরচের জন্য অগ্রিম দেওয়া
  *     refund  অগ্রিমের অব্যবহৃত টাকা ফেরত
  *     out     তহবিল থেকে অন্যত্র পাঠানো (যেমন ক্লাবের তহবিলে), খরচ হিসেবে ধরা হয় না
+ *     credit  দোকান থেকে বাকিতে কেনা: খরচ হিসেবে ধরা হয়, কিন্তু কারো হাত থেকে এখন টাকা যায় না; দোকানের বাকিতে যোগ হয়
+ *     settle  দোকানের বাকি শোধ: যাঁর হাত থেকে দিলেন তাঁর হাতের টাকা কমে; নতুন খরচ নয় (খরচ বাকিতে কেনার দিনই ধরা হয়েছে)
  *   সহকারীর এন্ট্রি "অপেক্ষমাণ" থাকে, ম্যানেজার অনুমোদন দিলে হিসাবে আসে। ম্যানেজারের নিজের এন্ট্রি সরাসরি অনুমোদিত।
  * - সবাই (লগইন ছাড়াও, ইভেন্ট "public" হলে) শুধু অনুমোদিত হিসাব দেখেন; টিম সব দেখে।
  */
@@ -32,7 +34,9 @@ const Accounts = db.collection("auth");
 const { normalize: normUser } = require("../../lib/username");
 const { RULES: UNIT_RULES, guessUnit } = require("./units");
 
-const KINDS = ["income", "expense", "advance", "refund", "out", "handover"];
+const KINDS = ["income", "expense", "advance", "refund", "out", "handover", "credit", "settle"];
+/** দোকানের নাম মেলানোর চাবি: বাড়তি ফাঁকা ও ছোট-বড় হাতের অক্ষর বাদ */
+const shopKey = (v) => String(v || "").replace(/\s+/g, " ").trim().toLowerCase();
 // পরিমাণের একক: ওজন গ্রামে, তরল মিলিলিটারে যোগ হয় (১ কেজি + ৫০০ গ্রাম = ১.৫ কেজি)
 const UNITS = { "কেজি": ["mass", 1000], "গ্রাম": ["mass", 1], "মণ": ["mass", 40000], "লিটার": ["vol", 1000], "মিলি": ["vol", 1] };
 const SOURCES = { chada: "গ্রামবাসীর চাঁদা", guest: "অতিথির অনুদান", pronami: "প্রণামী", sponsor: "স্পন্সর", transfer: "অন্য তহবিল থেকে", other: "অন্যান্য" };
@@ -143,7 +147,7 @@ const LABELS = {
   title: "নাম", description: "বিবরণ", place: "স্থান", startDate: "শুরুর তারিখ", endDate: "শেষের তারিখ", status: "অবস্থা", visibility: "কারা দেখবেন",
   openingBalance: "শুরুর জমা", managers: "ম্যানেজার", assistants: "সহকারী", committee: "কমিটি",
   kind: "ধরন", amount: "পরিমাণ", date: "তারিখ", party: "নাম/পক্ষ", note: "নোট", method: "মাধ্যম", receipt: "রশিদ", source: "আয়ের উৎস",
-  sourceLabel: "উৎসের নাম", holder: "টাকা কার হাতে", toHolder: "যাঁর হাতে দেওয়া হলো", qtyNum: "পরিমাণ", qtyUnit: "একক", openingHolder: "শুরুর টাকা কার কাছে", campaignId: "প্রণামীর তালিকা", itemId: "খাত", category: "খাত", pledgeId: "ধার্য চাঁদা", advanceId: "অগ্রিম", qty: "পরিমাণ (জিনিস)",
+  sourceLabel: "উৎসের নাম", via: "কার মাধ্যমে আনা", holder: "টাকা কার হাতে", toHolder: "যাঁর হাতে দেওয়া হলো", qtyNum: "পরিমাণ", qtyUnit: "একক", openingHolder: "শুরুর টাকা কার কাছে", campaignId: "প্রণামীর তালিকা", itemId: "খাত", category: "খাত", pledgeId: "ধার্য চাঁদা", advanceId: "অগ্রিম", qty: "পরিমাণ (জিনিস)",
   name: "নাম", group: "দল", unit: "একক", unitPrice: "একক দাম", budget: "বাজেট", done: "সম্পন্ন", phone: "ফোন", rejectReason: "বাতিলের কারণ",
 };
 const show = (v) => {
@@ -166,8 +170,14 @@ const safeHistory = (h, me) => (Array.isArray(h) ? h : []).map((x) => (me.member
 // ---------- হিসাব ----------
 /** অনুমোদিত এন্ট্রি থেকে পুরো ইভেন্টের হিসাব। */
 const computeTotals = (event, entries, items, pledges) => {
-  const t = { opening: Number(event.openingBalance) || 0, income: 0, expense: 0, advanceGiven: 0, refund: 0, out: 0, cashOut: 0 };
+  const t = { opening: Number(event.openingBalance) || 0, income: 0, expense: 0, advanceGiven: 0, refund: 0, out: 0, cashOut: 0, credit: 0, settled: 0 };
   const bySource = {};
+  const byCategory = {};
+  const shops = {};
+  const shop = (name) => {
+    const k = shopKey(name) || "—";
+    return (shops[k] ||= { name: String(name || "").replace(/\s+/g, " ").trim() || "নাম নেই", credit: 0, paid: 0, count: 0, last: "", by: [] });
+  };
   const byItem = {};
   const byPledge = {};
   const adv = {};
@@ -189,6 +199,8 @@ const computeTotals = (event, entries, items, pledges) => {
     if (e.kind === "income" || e.kind === "refund") {
       hand(e.holder).in += a;
       hand(e.holder).received += a;
+    } else if (e.kind === "credit") {
+      // বাকিতে কেনা: এখন কারো হাত থেকে টাকা যায়নি
     } else if (!(e.kind === "expense" && e.advanceId)) {
       hand(e.holder).out += a;
       hand(e.holder).spent += a;
@@ -200,9 +212,20 @@ const computeTotals = (event, entries, items, pledges) => {
       const key = e.source || "other";
       bySource[key] = (bySource[key] || 0) + a;
       if (e.pledgeId) byPledge[e.pledgeId] = (byPledge[e.pledgeId] || 0) + a;
-    } else if (e.kind === "expense") {
+    } else if (e.kind === "expense" || e.kind === "credit") {
       t.expense += a;
       d.expense += a;
+      const cat = e.category || "অন্যান্য";
+      byCategory[cat] = (byCategory[cat] || 0) + a;
+      if (e.kind === "credit") {
+        t.credit += a;
+        const sh = shop(e.party);
+        sh.credit += a;
+        sh.count += 1;
+        if (e.date > sh.last) sh.last = e.date;
+        const via = e.via || e.holder;
+        if (via && !sh.by.includes(via)) sh.by.push(via);
+      }
       const key = e.itemId ? String(e.itemId) : "none";
       const bi = (byItem[key] ||= { spent: 0, count: 0, qty: {} });
       bi.spent += a;
@@ -211,7 +234,9 @@ const computeTotals = (event, entries, items, pledges) => {
         const [fam, mul] = UNITS[e.qtyUnit] || [e.qtyUnit || "একক", 1];
         bi.qty[fam] = (bi.qty[fam] || 0) + e.qtyNum * mul;
       }
-      if (e.advanceId) (adv[e.advanceId] ||= { spent: 0, refund: 0 }).spent += a;
+      if (e.kind === "credit") {
+        // নগদ যায় শোধের দিন
+      } else if (e.advanceId) (adv[e.advanceId] ||= { spent: 0, refund: 0 }).spent += a;
       else t.cashOut += a;
     } else if (e.kind === "advance") {
       t.advanceGiven += a;
@@ -222,6 +247,12 @@ const computeTotals = (event, entries, items, pledges) => {
     } else if (e.kind === "out") {
       t.out += a;
       t.cashOut += a;
+    } else if (e.kind === "settle") {
+      t.settled += a;
+      t.cashOut += a;
+      const sh = shop(e.party);
+      sh.paid += a;
+      if (e.date > sh.last) sh.last = e.date;
     }
   }
   // হাতে থাকা নগদ = শুরুর জমা + আয় + ফেরত − (সরাসরি খরচ + অগ্রিম + অন্যত্র পাঠানো)
@@ -254,13 +285,32 @@ const computeTotals = (event, entries, items, pledges) => {
   t.pledgePaid = pledgeRows.reduce((x, p) => x + Math.min(p.paid, Number(p.amount) || 0), 0);
   t.pledgeDue = pledgeRows.reduce((x, p) => x + p.due, 0);
 
+  // দোকানের বাকি: কোন দোকানে কত বাকি আছে
+  const shopRows = Object.values(shops)
+    .map((x) => ({ ...x, due: Math.max(0, x.credit - x.paid), extra: Math.max(0, x.paid - x.credit) }))
+    .sort((a, b) => b.due - a.due || a.name.localeCompare(b.name));
+  t.shopDue = shopRows.reduce((x, r) => x + r.due, 0);
+  const holderRows = Object.values(hands).map((h) => ({ ...h, balance: h.in - h.out })).filter((h) => h.in || h.out).sort((a, b) => b.balance - a.balance);
+  // কে কত পাবে: দোকানের বাকি, নিজের পকেট থেকে খরচ করা মানুষ, অগ্রিমের চেয়ে বেশি খরচ করা মানুষ
+  const payables = [
+    ...shopRows.filter((r) => r.due > 0).map((r) => ({ type: "shop", name: r.name, amount: r.due, count: r.count, last: r.last })),
+    ...holderRows.filter((h) => h.balance < 0 && h.name !== NOBODY).map((h) => ({ type: "person", name: h.name, amount: -h.balance })),
+    ...advances.filter((a) => a.left < 0).map((a) => ({ type: "advance", name: a.party, amount: -a.left })),
+  ];
+  t.payable = payables.reduce((x, p) => x + p.amount, 0);
+  // সব দেনা মিটিয়ে তহবিলে যা থাকবে
+  t.net = t.cash - t.shopDue - t.advanceOwed;
+
   return {
     totals: t,
     bySource: Object.entries(bySource).map(([key, amount]) => ({ key, label: SOURCES[key] || key, amount })).sort((a, b) => b.amount - a.amount),
     items: itemRows,
     pledges: pledgeRows,
     advances,
-    holders: Object.values(hands).map((h) => ({ ...h, balance: h.in - h.out })).filter((h) => h.in || h.out).sort((a, b) => b.balance - a.balance),
+    holders: holderRows,
+    shops: shopRows,
+    payables,
+    byCategory: Object.entries(byCategory).map(([label, amount]) => ({ label, amount })).sort((a, b) => b.amount - a.amount),
     daily: Object.values(daily).sort((a, b) => a.date.localeCompare(b.date)),
   };
 };
@@ -412,13 +462,15 @@ const listEvents = async (req, res, next) => {
     const all = await Events.find({}, { projection: { committee: 0 } }).sort({ createdAt: -1 }).limit(200).toArray();
     const visible = all.filter((e) => !e.deleted && (!e.hidden || isAdmin(req)) && canView(e, req.user));
     const ids = visible.map((e) => e._id);
-    const sums = ids.length
-      ? await Entries.aggregate([
-          { $match: { eventId: { $in: ids }, status: "approved", ...LIVE } },
-          { $group: { _id: { e: "$eventId", k: "$kind", adv: { $cond: [{ $ifNull: ["$advanceId", false] }, true, false] } }, sum: { $sum: "$amount" } } },
-        ]).toArray()
-      : [];
-    const pend = ids.length ? await Entries.aggregate([{ $match: { eventId: { $in: ids }, status: "pending", ...LIVE } }, { $group: { _id: "$eventId", n: { $sum: 1 } } }]).toArray() : [];
+    const [sums, pend] = ids.length
+      ? await Promise.all([
+          Entries.aggregate([
+            { $match: { eventId: { $in: ids }, status: "approved", ...LIVE } },
+            { $group: { _id: { e: "$eventId", k: "$kind", adv: { $cond: [{ $ifNull: ["$advanceId", false] }, true, false] } }, sum: { $sum: "$amount" } } },
+          ]).toArray(),
+          Entries.aggregate([{ $match: { eventId: { $in: ids }, status: "pending", ...LIVE } }, { $group: { _id: "$eventId", n: { $sum: 1 } } }]).toArray(),
+        ])
+      : [[], []];
     res.send({ success: true, payload: listPayload(visible, req.user, sums, pend) });
   } catch (e) {
     next(e);
@@ -431,8 +483,8 @@ const listPayload = (visible, user, sums, pend) => visible.map((e) => {
       const mine = sums.filter((x) => String(x._id.e) === String(e._id));
       const get = (k, adv) => mine.filter((x) => x._id.k === k && (adv === undefined || x._id.adv === adv)).reduce((a, x) => a + x.sum, 0);
       const income = get("income");
-      const expense = get("expense");
-      const cash = (Number(e.openingBalance) || 0) + income + get("refund") - get("expense", false) - get("advance") - get("out");
+      const expense = get("expense") + get("credit");
+      const cash = (Number(e.openingBalance) || 0) + income + get("refund") - get("expense", false) - get("advance") - get("out") - get("settle");
       return {
         ...publicEvent(e, me),
         me,
@@ -447,11 +499,18 @@ const listPayload = (visible, user, sums, pend) => visible.map((e) => {
  */
 const linkedPronami = async (event) => {
   if (!event.campaignId) return { pledges: [], entries: [], campaign: null };
-  const [campaign, people] = await Promise.all([
+  // নাম ও তাদের জমা একবারেই ($lookup): ডাটাবেজে দুবার যাওয়ার দরকার নেই
+  const [campaign, rows] = await Promise.all([
     Campaigns.findOne({ _id: event.campaignId }, { projection: { name: 1, year: 1, status: 1, published: 1, current: 1 } }),
-    Cada.find({ campaignId: event.campaignId }, { projection: { name: 1, fixedTk: 1, paidTk: 1, group: 1, phone: 1, note: 1 } }).sort({ name: 1 }).toArray(),
+    Cada.aggregate([
+      { $match: { campaignId: event.campaignId } },
+      { $project: { name: 1, fixedTk: 1, paidTk: 1, group: 1, phone: 1, note: 1 } },
+      { $sort: { name: 1 } },
+      { $lookup: { from: CadaPayments.collectionName, localField: "_id", foreignField: "cadaId", as: "pays" } },
+    ]).toArray(),
   ]);
-  const pays = people.length ? await CadaPayments.find({ cadaId: { $in: people.map((p) => p._id) } }).toArray() : [];
+  const pays = rows.flatMap((r) => r.pays || []);
+  const people = rows.map(({ pays: _p, ...r }) => r);
   return mapLinked(event, campaign, people, pays);
 };
 
@@ -488,12 +547,12 @@ const fundForCampaign = (campaignId) => Events.findOne({ campaignId, deleted: { 
 
 /** তহবিলে এখন কার হাতে কত টাকা (অনুমোদিত সব লেনদেন ও প্রণামীর জমা মিলিয়ে)। */
 const holderCash = async (event, name) => {
-  const [entries, items, pledges] = await Promise.all([
+  const [entries, items, pledges, linked] = await Promise.all([
     Entries.find({ eventId: event._id, status: "approved", ...LIVE }).toArray(),
     Items.find({ eventId: event._id, removed: { $ne: true } }).toArray(),
     Pledges.find({ eventId: event._id, ...LIVE }).toArray(),
+    linkedPronami(event),
   ]);
-  const linked = await linkedPronami(event);
   entries.push(...linked.entries);
   const calc = computeTotals(event, entries, items, pledges.concat(linked.pledges));
   const h = calc.holders.find((x) => x.name === (s(name, 120) || "নির্দিষ্ট নয়"));
@@ -535,14 +594,15 @@ const campaignNames = async (req, res, next) => {
 const overview = async (req, res, next) => {
   try {
     const { event: raw, me } = await needView(req);
-    const event = await freshTeam(raw);
-    const [entries, items, pledges] = await Promise.all([
-      Entries.find({ eventId: event._id, status: "approved", ...LIVE }).toArray(),
-      Items.find({ eventId: event._id, removed: { $ne: true } }).sort({ order: 1, createdAt: 1 }).toArray(),
-      Pledges.find({ eventId: event._id, ...LIVE }).sort({ name: 1 }).toArray(),
+    // সব পড়া একসাথে (একটির পর একটি নয়), তাই উত্তর আসে দ্রুত
+    const [event, entries, items, pledges, linked, pending] = await Promise.all([
+      freshTeam(raw),
+      Entries.find({ eventId: raw._id, status: "approved", ...LIVE }).toArray(),
+      Items.find({ eventId: raw._id, removed: { $ne: true } }).sort({ order: 1, createdAt: 1 }).toArray(),
+      Pledges.find({ eventId: raw._id, ...LIVE }).sort({ name: 1 }).toArray(),
+      linkedPronami(raw),
+      me.member ? Entries.countDocuments({ eventId: raw._id, status: "pending", ...LIVE }) : 0,
     ]);
-    const linked = await linkedPronami(event);
-    const pending = me.member ? await Entries.countDocuments({ eventId: event._id, status: "pending", ...LIVE }) : 0;
     res.send({ success: true, payload: buildOverview(event, me, entries, items, pledges, linked, pending) });
   } catch (e) {
     next(e);
@@ -562,7 +622,121 @@ const buildOverview = (event, me, entries, items, pledges, linked, pending) => {
     calc.items = calc.items.map(strip);
     // বাইরের মানুষের জন্য ফোন নম্বর লুকানো
     calc.pledges = calc.pledges.map(({ phone, ...p }) => ({ ...strip(p), ...(me.member ? { phone } : {}) }));
-    return { event: publicEvent(event, me), me, ...calc, pending, recent, sources: SOURCES, at: new Date() };
+    // ক্যাশ মেলানোর রেকর্ড শুধু টিম দেখে
+    const checks = me.member ? (Array.isArray(event.cashChecks) ? event.cashChecks : []).slice(-60).reverse() : undefined;
+    return { event: publicEvent(event, me), me, ...calc, cashChecks: checks, pending, recent, sources: SOURCES, at: new Date() };
+};
+
+// ---------- একজনের হাতের টাকার বিবরণী ও ক্যাশ মেলানো ----------
+/** বিবরণীর এক লাইনের নাম (ছবি/PDF-এ যেমন দেখাবে)। */
+const lineTitle = (e, name) => {
+  switch (e.kind) {
+    case "income": return e.party || e.sourceLabel || SOURCES[e.source] || "আয়";
+    case "refund": return `${e.party || ""} অগ্রিম ফেরত`.trim();
+    case "expense": return [e.category || "খরচ", e.party].filter(Boolean).join(" · ");
+    case "advance": return `${e.party}-কে অগ্রিম`;
+    case "out": return `${e.party}-এ পাঠানো`;
+    case "credit": return `বাকিতে আনা: ${[e.category, e.party].filter(Boolean).join(" · ")}`;
+    case "settle": return `${e.party}-এর বাকি শোধ`;
+    case "handover": return e.holder === name ? `${e.toHolder}-কে দিলেন` : `${e.holder}-এর কাছ থেকে পেলেন`;
+    default: return e.kind;
+  }
+};
+/**
+ * একজনের (ম্যানেজার, সহকারী বা অন্য কেউ) হাতে কোন টাকা এলো, কোথায় গেল, প্রতিটি লাইনের পর হাতে কত।
+ * entries = অনুমোদিত সব লেনদেন (প্রণামীর জমাসহ)। হিসাব computeTotals-এর "কার হাতে কত"-র সাথে হুবহু মেলে।
+ */
+const buildStatement = (event, entries, rawName) => {
+  const name = s(rawName, 120);
+  const rows = [];
+  let bal = 0;
+  const add = (r) => {
+    bal = Math.round((bal + r.in - r.out) * 100) / 100;
+    rows.push({ ...r, balance: bal });
+  };
+  if (Number(event.openingBalance) && (s(event.openingHolder, 120) || "নির্দিষ্ট নয়") === name) add({ date: event.startDate || "", kind: "opening", title: "শুরুর জমা", in: Number(event.openingBalance), out: 0 });
+  // তারিখ, তারপর আইডি (আইডিতে লেখার সময় ও ক্রম থাকে; শিটে সময় শুধু সেকেন্ড পর্যন্ত, তাই ক্রম দুই উৎসেই এক রাখতে আইডি)
+  const sorted = entries.slice().sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a._id).localeCompare(String(b._id)));
+  const sum = { received: 0, spent: 0, given: 0, taken: 0, credit: 0 };
+  for (const e of sorted) {
+    const a = Number(e.amount) || 0;
+    const holder = e.holder || "নির্দিষ্ট নয়";
+    const base = { _id: e._id, date: e.date, at: e.createdAt || null, kind: e.kind, title: lineTitle(e, name), note: e.note || "", linked: Boolean(e.linked) };
+    if (e.kind === "handover") {
+      if (holder === name) { sum.given += a; add({ ...base, in: 0, out: a }); }
+      else if (e.toHolder === name) { sum.taken += a; add({ ...base, in: a, out: 0 }); }
+      continue;
+    }
+    if (holder !== name) continue;
+    if (e.kind === "income" || e.kind === "refund") { sum.received += a; add({ ...base, in: a, out: 0 }); }
+    else if (e.kind === "credit") { sum.credit += a; add({ ...base, in: 0, out: 0, info: `বাকি ${a}`, amount: a }); }
+    else if (e.kind === "expense" && e.advanceId) add({ ...base, in: 0, out: 0, info: "অগ্রিমের টাকা থেকে", amount: a });
+    else { sum.spent += a; add({ ...base, in: 0, out: a }); }
+  }
+  const checks = (Array.isArray(event.cashChecks) ? event.cashChecks : []).filter((c) => c.holder === name).slice(-20).reverse();
+  return {
+    event: { _id: event._id, title: event.title, place: event.place || "", startDate: event.startDate || "", endDate: event.endDate || "" },
+    holder: name,
+    rows,
+    summary: { ...sum, balance: bal, count: rows.length },
+    checks,
+    at: new Date(),
+  };
+};
+/** বিবরণী কে দেখবেন: ম্যানেজার সবারটা, সহকারী শুধু নিজেরটা। */
+const statementAccess = (me, user, name) => {
+  if (!user) throw createHttpError(401, "লগইন করা প্রয়োজন");
+  if (!me.member) throw createHttpError(403, "শুধু এই তহবিলের টিম হিসাবের বিবরণী দেখতে পারেন");
+  if (!s(name, 120)) throw createHttpError(400, "কার বিবরণী, নাম দিন");
+  if (!me.manager && s(name, 120) !== (user.name || user.email || "")) throw createHttpError(403, "সহকারী শুধু নিজের হাতের টাকার বিবরণী দেখতে পারেন");
+};
+
+/** অনুমোদিত সব লেনদেন, যুক্ত প্রণামীর জমাসহ। */
+const approvedWithLinked = async (event) => {
+  const [entries, linked] = await Promise.all([Entries.find({ eventId: event._id, status: "approved", ...LIVE }).toArray(), linkedPronami(event)]);
+  return entries.concat(linked.entries);
+};
+
+/** GET /funds/:id/statement?holder=নাম */
+const statement = async (req, res, next) => {
+  try {
+    const { event, me } = await needView(req);
+    statementAccess(me, req.user, req.query.holder);
+    res.send({ success: true, payload: buildStatement(event, await approvedWithLinked(event), req.query.holder) });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/**
+ * POST /funds/:id/cash-checks { holder, counted, note } — ম্যানেজার যেকোনো সময় একজনের হাতের নগদ গুনে মেলান।
+ * হিসাবের সাথে না মিললে পার্থক্য লেখা থাকে; টাকার হিসাব নিজে থেকে বদলায় না (দরকার হলে আলাদা লেনদেন লিখবেন)।
+ */
+const cashCheck = async (req, res, next) => {
+  try {
+    const { event } = await needManager(req);
+    const holder = s(req.body?.holder, 120);
+    if (!holder) throw createHttpError(400, "কার হাতের টাকা মেলানো হলো, নাম দিন");
+    const counted = money(req.body?.counted);
+    if (Number.isNaN(counted)) throw createHttpError(400, "গুনে কত টাকা পাওয়া গেল, সঠিক অঙ্ক লিখুন");
+    const st = buildStatement(event, await approvedWithLinked(event), holder);
+    const expected = st.summary.balance;
+    const check = {
+      _id: new ObjectId(),
+      holder,
+      expected,
+      counted,
+      diff: Math.round((counted - expected) * 100) / 100,
+      note: s(req.body?.note, 500),
+      by: who(req),
+      at: new Date(),
+    };
+    const note = check.diff === 0 ? `${holder}: হিসাব মিলেছে (${counted})` : `${holder}: হিসাবে ${expected}, গুনে ${counted} (পার্থক্য ${check.diff})`;
+    await Events.updateOne({ _id: event._id }, { $push: { cashChecks: { $each: [check], $slice: -120 }, history: trace(req, "cash-check", [], note) } });
+    res.status(201).send({ success: true, payload: check });
+  } catch (e) {
+    next(e);
+  }
 };
 
 // ---------- এন্ট্রি ----------
@@ -590,6 +764,7 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
     qtyUnit: "",
     holder: s(b.holder, 120),
     toHolder: "",
+    via: "",
   };
   if (b.qtyNum !== undefined && b.qtyNum !== "" && b.qtyNum !== null) {
     const q = money(b.qtyNum);
@@ -617,7 +792,12 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
       if (!e.party) e.party = p.name;
     }
   }
-  if (kind === "expense" || kind === "advance") {
+  if (kind === "credit" || kind === "settle") {
+    e.party = e.party.replace(/\s+/g, " ");
+    if (!e.party) throw createHttpError(400, kind === "credit" ? "কোন দোকান থেকে বাকিতে আনা হলো, দোকানের নাম লিখুন" : "কোন দোকানের বাকি শোধ হলো, দোকান বাছুন");
+  }
+  if (kind === "credit") e.via = s(b.via, 120);
+  if (kind === "expense" || kind === "advance" || kind === "credit") {
     if (b.itemId) {
       e.itemId = oid(b.itemId);
       const it = e.itemId && (await Items.findOne({ _id: e.itemId, eventId: event._id, removed: { $ne: true } }));
@@ -642,6 +822,26 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
     if (kind === "refund" && !e.party) e.party = a.party;
   }
   if (kind === "refund" && !e.advanceId) throw createHttpError(400, "কোন অগ্রিমের ফেরত, তা বাছুন");
+  if (kind === "settle") {
+    // যত বাকি, তার বেশি শোধ নয় (অপেক্ষমাণ শোধও ধরা হয়, যাতে একই বাকি দুবার শোধ না হয়)
+    const key = shopKey(e.party);
+    const self = oid(String(b._id || ""));
+    const rows = await Entries.find({ eventId: event._id, kind: { $in: ["credit", "settle"] }, status: { $ne: "rejected" }, ...LIVE }, { projection: { kind: 1, party: 1, amount: 1, status: 1 } }).toArray();
+    let due = 0;
+    let found = false;
+    for (const r of rows) {
+      if (shopKey(r.party) !== key || (self && String(r._id) === String(self))) continue;
+      if (r.kind === "credit" && r.status === "approved") {
+        due += Number(r.amount) || 0;
+        found = true;
+      } else if (r.kind === "settle") due -= Number(r.amount) || 0;
+    }
+    due = Math.round(due * 100) / 100;
+    if (!found) throw createHttpError(400, `“${e.party}” দোকানে অনুমোদিত কোনো বাকি নেই`);
+    if (e.amount > due + 0.001) throw createHttpError(400, due > 0 ? `“${e.party}” দোকানে বাকি ${due} টাকা; এর বেশি শোধ লেখা যায় না` : `“${e.party}” দোকানের সব বাকি শোধ হয়ে গেছে (বা শোধ অনুমোদনের অপেক্ষায়)`);
+    const first = rows.find((r) => r.kind === "credit" && shopKey(r.party) === key);
+    if (first) e.party = first.party.replace(/\s+/g, " ").trim();
+  }
   if ((kind === "advance" || kind === "out") && !e.party) throw createHttpError(400, kind === "advance" ? "কাকে অগ্রিম দেওয়া হলো, নাম লিখুন" : "কোথায় পাঠানো হলো, লিখুন");
   return e;
 };
@@ -674,10 +874,10 @@ const listEntries = async (req, res, next) => {
     let total;
     if (mergeLinked) {
       const rx = q ? new RegExp(escRx(q), "i") : null;
-      const extra = (await linkedPronami(event)).entries.filter(
+      const [linked, own] = await Promise.all([linkedPronami(event), Entries.find(f).sort({ date: -1, createdAt: -1 }).limit(5000).toArray()]);
+      const extra = linked.entries.filter(
         (x) => (!f.pledgeId || String(x.pledgeId) === String(f.pledgeId)) && (!hq || x.holder === hq) && (!rx || rx.test(x.party) || rx.test(x.holder) || rx.test(x.note)),
       );
-      const own = await Entries.find(f).sort({ date: -1, createdAt: -1 }).limit(5000).toArray();
       const all = own.concat(extra).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
       total = all.length;
       items = all.slice((page - 1) * limit, page * limit);
@@ -1453,4 +1653,8 @@ module.exports = {
   setHidden, removeEvent, removeEntry, removePledge, trashEvents, trash, restore, purge,
   payPledge, linkPronami, pronamiShow, unlinkPronami,
   computeTotals,
+  buildStatement,
+  statementAccess,
+  statement,
+  cashCheck,
 };

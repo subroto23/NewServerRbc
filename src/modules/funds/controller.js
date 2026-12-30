@@ -22,6 +22,10 @@ const Events = db.collection("fundEvents");
 const Items = db.collection("fundItems");
 const Pledges = db.collection("fundPledges");
 const Entries = db.collection("fundEntries");
+// পূজার প্রণামীর তালিকা (চাঁদা মডিউল): ইভেন্টের সাথে যুক্ত করলে ধার্য ও জমা সেখান থেকেই আসে, দুই জায়গায় লিখতে হয় না
+const Cada = db.collection("cadas");
+const CadaPayments = db.collection("cadaPayments");
+const Campaigns = db.collection("pronamiCampaigns");
 
 const KINDS = ["income", "expense", "advance", "refund", "out", "handover"];
 // পরিমাণের একক: ওজন গ্রামে, তরল মিলিলিটারে যোগ হয় (১ কেজি + ৫০০ গ্রাম = ১.৫ কেজি)
@@ -30,6 +34,8 @@ const SOURCES = { chada: "গ্রামবাসীর চাঁদা", guest
 const METHODS = ["cash", "bkash", "nagad", "bank", "other"];
 const STATUSES = ["planning", "active", "closed"];
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
+const bnYear = (y) => String(y ?? "").replace(/\d/g, (d) => "০১২৩৪৫৬৭৮৯"[d]);
+const escRx = (v) => String(v).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // ---------- ছোট সহায়ক ----------
 const s = (v, max = 300) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -97,7 +103,7 @@ const LABELS = {
   title: "নাম", description: "বিবরণ", place: "স্থান", startDate: "শুরুর তারিখ", endDate: "শেষের তারিখ", status: "অবস্থা", visibility: "কারা দেখবেন",
   openingBalance: "শুরুর জমা", managers: "ম্যানেজার", assistants: "সহকারী", committee: "কমিটি",
   kind: "ধরন", amount: "পরিমাণ", date: "তারিখ", party: "নাম/পক্ষ", note: "নোট", method: "মাধ্যম", receipt: "রশিদ", source: "আয়ের উৎস",
-  sourceLabel: "উৎসের নাম", holder: "টাকা কার হাতে", toHolder: "যাঁর হাতে দেওয়া হলো", qtyNum: "পরিমাণ", qtyUnit: "একক", openingHolder: "শুরুর টাকা কার কাছে", itemId: "খাত", category: "খাত", pledgeId: "ধার্য চাঁদা", advanceId: "অগ্রিম", qty: "পরিমাণ (জিনিস)",
+  sourceLabel: "উৎসের নাম", holder: "টাকা কার হাতে", toHolder: "যাঁর হাতে দেওয়া হলো", qtyNum: "পরিমাণ", qtyUnit: "একক", openingHolder: "শুরুর টাকা কার কাছে", campaignId: "প্রণামীর তালিকা", itemId: "খাত", category: "খাত", pledgeId: "ধার্য চাঁদা", advanceId: "অগ্রিম", qty: "পরিমাণ (জিনিস)",
   name: "নাম", group: "দল", unit: "একক", unitPrice: "একক দাম", budget: "বাজেট", done: "সম্পন্ন", phone: "ফোন", rejectReason: "বাতিলের কারণ",
 };
 const show = (v) => {
@@ -230,6 +236,8 @@ const publicEvent = (event, me) => ({
   visibility: event.visibility,
   openingBalance: event.openingBalance,
   openingHolder: event.openingHolder || "",
+  campaignId: event.campaignId || null,
+  campaign: event.campaign || null,
   committee: event.committee || [],
   managers: (event.managers || []).map((p) => ({ name: p.name, ...(me.member ? { email: p.email } : {}) })),
   assistants: (event.assistants || []).map((p) => ({ name: p.name, ...(me.member ? { email: p.email } : {}) })),
@@ -254,6 +262,7 @@ const readEventBody = (b, partial) => {
     if (Number.isNaN(out.openingBalance)) throw createHttpError(400, "শুরুর জমা সঠিক নয়");
   }
   if (b.openingHolder !== undefined) out.openingHolder = s(b.openingHolder, 120);
+  if (b.campaignId !== undefined) out.campaignId = b.campaignId ? oid(String(b.campaignId)) : null;
   if (b.managers !== undefined) out.managers = people(b.managers);
   if (b.assistants !== undefined) out.assistants = people(b.assistants, 60);
   if (b.committee !== undefined) out.committee = committee(b.committee);
@@ -263,6 +272,7 @@ const readEventBody = (b, partial) => {
 const createEvent = async (req, res, next) => {
   try {
     const body = readEventBody(req.body || {}, false);
+    await checkCampaign(body);
     const doc = {
       description: "", place: "", startDate: "", endDate: "", status: "active", visibility: "public", openingBalance: 0,
       managers: [], assistants: [], committee: [],
@@ -279,16 +289,33 @@ const createEvent = async (req, res, next) => {
   }
 };
 
+const checkCampaign = async (body) => {
+  if (!body.campaignId) return;
+  const c = await Campaigns.findOne({ _id: body.campaignId }, { projection: { _id: 1 } });
+  if (!c) throw createHttpError(400, "প্রণামীর তালিকাটি পাওয়া যায়নি");
+};
+
 const updateEvent = async (req, res, next) => {
   try {
     const { event } = await needManager(req);
     const body = readEventBody(req.body || {}, true);
+    if (req.body?.campaignId !== undefined && !body.campaignId && req.body.campaignId) throw createHttpError(400, "ভুল প্রণামী তালিকা");
+    await checkCampaign(body);
     if (body.managers && !body.managers.length) throw createHttpError(400, "অন্তত একজন ম্যানেজার রাখুন");
     const managers = body.managers || event.managers || [];
     if (body.assistants || body.managers) body.assistants = (body.assistants || event.assistants || []).filter((a) => !managers.some((m) => m.email === a.email));
     req.audit = { before: event, note: "ইভেন্ট তহবিলের তথ্য বদল" };
     const changes = diff(event, body);
     if (!changes.length) return res.send({ success: true, payload: event });
+    // ইতিহাসে প্রণামী তালিকার আইডির বদলে নাম
+    for (const ch of changes.filter((x) => x.field === "campaignId")) {
+      const name = async (v) => {
+        const c = v && ObjectId.isValid(String(v)) ? await Campaigns.findOne({ _id: new ObjectId(String(v)) }, { projection: { name: 1, year: 1 } }) : null;
+        return c ? `${c.name} ${bnYear(c.year)}` : v ? String(v) : "";
+      };
+      ch.from = await name(ch.from);
+      ch.to = await name(ch.to);
+    }
     await Events.updateOne({ _id: event._id }, { $set: { ...body, updatedAt: new Date(), updatedBy: who(req) }, $push: { history: trace(req, "update", changes) } });
     res.send({ success: true, payload: { ...event, ...body } });
   } catch (e) {
@@ -329,6 +356,53 @@ const listEvents = async (req, res, next) => {
   }
 };
 
+/**
+ * যুক্ত প্রণামীর তালিকা থেকে ধার্য (pledge) ও জমা (আয়ের এন্ট্রি) — শুধু পড়া হয়, এখানে বদলানো যায় না।
+ * জমার এন্ট্রিতে টাকা যিনি তুলেছেন তাঁর হাতে ধরা হয়।
+ */
+const linkedPronami = async (event) => {
+  if (!event.campaignId) return { pledges: [], entries: [], campaign: null };
+  const [campaign, people] = await Promise.all([
+    Campaigns.findOne({ _id: event.campaignId }, { projection: { name: 1, year: 1, status: 1 } }),
+    Cada.find({ campaignId: event.campaignId }, { projection: { name: 1, fixedTk: 1, paidTk: 1 } }).sort({ name: 1 }).toArray(),
+  ]);
+  const byId = Object.fromEntries(people.map((p) => [String(p._id), p]));
+  const pays = people.length ? await CadaPayments.find({ cadaId: { $in: people.map((p) => p._id) } }).toArray() : [];
+  const pledges = people.map((p) => ({ _id: p._id, name: p.name, amount: Number(p.fixedTk) || 0, group: "", linked: true }));
+  const entries = pays
+    .filter((x) => Number(x.amount) > 0)
+    .map((x) => ({
+      _id: x._id,
+      eventId: event._id,
+      kind: "income",
+      amount: Number(x.amount),
+      date: ISO.test(x.date) ? x.date : new Date(x.createdAt || Date.now()).toISOString().slice(0, 10),
+      party: byId[String(x.cadaId)]?.name || x.name || "",
+      note: x.note || "",
+      method: "cash",
+      source: "chada",
+      sourceLabel: "প্রণামীর তালিকা",
+      pledgeId: x.cadaId,
+      holder: x.createdBy?.name || x.createdBy?.email || "",
+      status: "approved",
+      linked: true,
+      createdBy: { name: x.createdBy?.name || "" },
+      createdAt: x.createdAt ? new Date(x.createdAt) : new Date(0),
+      history: [],
+    }));
+  return { pledges, entries, campaign: campaign && { _id: campaign._id, title: `${campaign.name} ${bnYear(campaign.year)}`, status: campaign.status } };
+};
+
+/** GET /funds/campaigns — ইভেন্টের সাথে যুক্ত করার জন্য প্রণামীর তালিকাগুলোর নাম। */
+const campaignOptions = async (req, res, next) => {
+  try {
+    const list = await Campaigns.find({}, { projection: { name: 1, year: 1, status: 1 } }).sort({ year: -1, createdAt: -1 }).limit(100).toArray();
+    res.send({ success: true, payload: list.map((c) => ({ _id: c._id, title: `${c.name} ${bnYear(c.year)}`, status: c.status })) });
+  } catch (e) {
+    next(e);
+  }
+};
+
 /** GET /funds/:id — ড্যাশবোর্ডের সব তথ্য একবারে (লাইভ দেখার জন্য বারবার ডাকা হয়)। */
 const overview = async (req, res, next) => {
   try {
@@ -338,7 +412,10 @@ const overview = async (req, res, next) => {
       Items.find({ eventId: event._id }).sort({ order: 1, createdAt: 1 }).toArray(),
       Pledges.find({ eventId: event._id }).sort({ name: 1 }).toArray(),
     ]);
-    const calc = computeTotals(event, entries, items, pledges);
+    const linked = await linkedPronami(event);
+    entries.push(...linked.entries);
+    event.campaign = linked.campaign;
+    const calc = computeTotals(event, entries, items, pledges.concat(linked.pledges));
     const pending = me.member ? await Entries.countDocuments({ eventId: event._id, status: "pending" }) : 0;
     const recent = entries
       .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt)
@@ -355,7 +432,7 @@ const overview = async (req, res, next) => {
 };
 
 // ---------- এন্ট্রি ----------
-const readEntry = async (event, b) => {
+const readEntry = async (event, b, me = { manager: true }, req = null) => {
   const kind = KINDS.includes(b.kind) ? b.kind : null;
   if (!kind) throw createHttpError(400, "এন্ট্রির ধরন বাছুন");
   const amount = money(b.amount);
@@ -397,7 +474,11 @@ const readEntry = async (event, b) => {
     if (b.pledgeId) {
       e.pledgeId = oid(b.pledgeId);
       const p = e.pledgeId && (await Pledges.findOne({ _id: e.pledgeId, eventId: event._id }));
-      if (!p) throw createHttpError(400, "ধার্য চাঁদার তালিকায় নামটি পাওয়া যায়নি");
+      if (!p) {
+        const linked = event.campaignId && (await Cada.findOne({ _id: e.pledgeId, campaignId: event.campaignId }));
+        if (linked) throw createHttpError(400, "এই নামের চাঁদা প্রণামীর তালিকায় জমা করুন; এখানে নিজে থেকে চলে আসবে");
+        throw createHttpError(400, "ধার্য চাঁদার তালিকায় নামটি পাওয়া যায়নি");
+      }
       e.source = "chada";
       if (!e.party) e.party = p.name;
     }
@@ -408,8 +489,18 @@ const readEntry = async (event, b) => {
       const it = e.itemId && (await Items.findOne({ _id: e.itemId, eventId: event._id }));
       if (!it) throw createHttpError(400, "খাতটি পাওয়া যায়নি");
       e.category = it.name;
-    } else e.category = s(b.category, 120);
+    } else {
+      e.category = s(b.category, 120);
+      // ফর্দে একই নামের খাত থাকলে নিজে থেকে সেই খাতে যুক্ত হয়
+      if (e.category) {
+        const it = await Items.findOne({ eventId: event._id, name: new RegExp(`^${escRx(e.category)}$`, "i") });
+        if (it) Object.assign(e, { itemId: it._id, category: it.name });
+      }
+    }
   }
+  // কে খরচ করলেন / কার হাতে টাকা: লগইন করা মানুষের নাম নিজে থেকে বসে; শুধু ম্যানেজার অন্যের নাম লিখতে পারেন
+  if (!me.manager && req) e.holder = who(req).name;
+  if (!e.holder && req) e.holder = who(req).name;
   if ((kind === "expense" || kind === "refund") && b.advanceId) {
     e.advanceId = oid(b.advanceId);
     const a = e.advanceId && (await Entries.findOne({ _id: e.advanceId, eventId: event._id, kind: "advance", status: { $ne: "rejected" } }));
@@ -443,10 +534,22 @@ const listEntries = async (req, res, next) => {
     }
     const limit = Math.min(500, Math.max(1, parseInt(req.query.limit, 10) || 100));
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const [items, total] = await Promise.all([
-      Entries.find(f).sort({ date: -1, createdAt: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
-      Entries.countDocuments(f),
-    ]);
+    // যুক্ত প্রণামীর জমাও লেনদেনের তালিকায় দেখানো হয় (শুধু অনুমোদিত আয়ের মতো)
+    const mergeLinked = event.campaignId && !f._id && !f.itemId && !f.advanceId && req.query.mine !== "1" && (!f.status || f.status === "approved") && (!f.kind || f.kind === "income");
+    let items;
+    let total;
+    if (mergeLinked) {
+      const rx = q ? new RegExp(escRx(q), "i") : null;
+      const extra = (await linkedPronami(event)).entries.filter(
+        (x) => (!f.pledgeId || String(x.pledgeId) === String(f.pledgeId)) && (!hq || x.holder === hq) && (!rx || rx.test(x.party) || rx.test(x.holder) || rx.test(x.note)),
+      );
+      const own = await Entries.find(f).sort({ date: -1, createdAt: -1 }).limit(5000).toArray();
+      const all = own.concat(extra).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
+      total = all.length;
+      items = all.slice((page - 1) * limit, page * limit);
+    } else {
+      [items, total] = await Promise.all([Entries.find(f).sort({ date: -1, createdAt: -1 }).skip((page - 1) * limit).limit(limit).toArray(), Entries.countDocuments(f)]);
+    }
     const out = items.map((x) => {
       const h = safeHistory(x.history, me);
       if (me.member) return { ...x, history: h };
@@ -462,7 +565,7 @@ const listEntries = async (req, res, next) => {
 const createEntry = async (req, res, next) => {
   try {
     const { event, me } = await needMember(req);
-    const e = await readEntry(event, req.body || {});
+    const e = await readEntry(event, req.body || {}, me, req);
     const now = new Date();
     const doc = {
       eventId: event._id,
@@ -496,7 +599,9 @@ const updateEntry = async (req, res, next) => {
     const entry = await loadEntry(req, event);
     if (!mayChange(me, entry, req)) throw createHttpError(403, "অনুমোদিত এন্ট্রি শুধু ম্যানেজার বদলাতে পারেন");
     if (entry.status === "rejected" && !me.manager) throw createHttpError(409, "বাতিল এন্ট্রি বদলানো যায় না, নতুন এন্ট্রি দিন");
-    const e = await readEntry(event, { ...entry, itemId: entry.itemId && String(entry.itemId), pledgeId: entry.pledgeId && String(entry.pledgeId), advanceId: entry.advanceId && String(entry.advanceId), ...req.body });
+    const e = await readEntry(event, { ...entry, itemId: entry.itemId && String(entry.itemId), pledgeId: entry.pledgeId && String(entry.pledgeId), advanceId: entry.advanceId && String(entry.advanceId), ...req.body }, me, req);
+    // সহকারী নিজের এন্ট্রি বদলালেও "কার হাতে" আগের মতোই থাকে
+    if (!me.manager) e.holder = entry.holder || e.holder;
     // সহকারী বদলালে আবার অনুমোদনের জন্য যায়
     const changes = diff(entry, e);
     if (!changes.length) return res.send({ success: true, payload: entry });
@@ -623,7 +728,7 @@ const updatePledge = async (req, res, next) => {
   }
 };
 module.exports = {
-  listEvents, overview, createEvent, updateEvent,
+  listEvents, overview, campaignOptions, createEvent, updateEvent,
   listEntries, createEntry, updateEntry, review,
   createItem, updateItem,
   createPledge, updatePledge,

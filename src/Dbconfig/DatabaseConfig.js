@@ -3,6 +3,9 @@ const { mongodbUrl } = require("../secret");
 
 //Mongodb Client
 const client = new MongoClient(mongodbUrl, {
+  serverSelectionTimeoutMS: 15000,
+  connectTimeoutMS: 15000,
+  maxIdleTimeMS: 60000,
   serverApi: {
     version: ServerApiVersion.v1,
     strict: true,

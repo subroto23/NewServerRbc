@@ -104,13 +104,38 @@ const ROOT = path.join(__dirname, "..");
     check("handover does not change fund total", o2.totals.income === 15500, o2.totals); }
   r = await call("GET", `${F}/entries?holder=${encodeURIComponent("সুব্রত")}`); check("filter by holder", r.data.payload.total === 3, r.data.payload.total);
 
+  // কে খরচ করলেন: সহকারীর ক্ষেত্রে নিজের নাম নিজে থেকে বসে, অন্যের নাম লেখা যায় না; ম্যানেজার লিখতে পারেন
+  r = await call("POST", `${F}/entries`, { kind: "expense", amount: 50, category: "কাঁচা মরিচ", holder: "অন্য কেউ" }, asst);
+  check("assistant holder is always self", r.data.payload.holder === "asst", r.data.payload);
+  check("category name links to list item", String(r.data.payload.itemId) === String(morich), r.data.payload);
+  const asstExp = r.data.payload._id;
+  r = await call("PATCH", `${F}/entries/${asstExp}`, { holder: "বাদল" }, asst); check("assistant cannot change holder", r.data.payload.holder === "asst", r.data.payload);
+  r = await call("POST", `${F}/entries`, { kind: "expense", amount: 20, category: "চা" }, mgr); check("holder defaults to manager", r.data.payload.holder === "mgr", r.data.payload);
+
+  // প্রণামীর তালিকার সাথে যুক্ত: ধার্য ও জমা সেখান থেকেই আসে
+  const camp = (await db.pronamiCampaigns.insertOne({ name: "দুর্গা পূজা", year: 2026, status: "active", published: true, current: true })).insertedId;
+  const ram = (await db.Cada.insertOne({ campaignId: camp, name: "রাম", fixedTk: 1000, paidTk: 600 })).insertedId;
+  await db.cadaPayments.insertOne({ cadaId: ram, name: "রাম", amount: 600, date: "2026-10-05", createdBy: { email: "mgr@rbc.com", name: "মানিক" }, createdAt: new Date() });
+  r = await call("GET", F); const before = r.data.payload.totals.income;
+  r = await call("GET", "/api/v1/funds/campaigns", null, mgr); check("campaign options", r.data.payload.length === 1, r);
+  r = await call("PATCH", F, { campaignId: String(camp) }, mgr); check("link pronami list", r.s === 200, r);
+  r = await call("GET", F); { const o3 = r.data.payload;
+    const p = o3.pledges.find((x) => x.name === "রাম");
+    check("pronami pledges appear", p && p.linked && p.amount === 1000 && p.paid === 600 && p.due === 400, o3.pledges);
+    check("pronami payments counted as income", o3.totals.income === before + 600 && o3.bySource.some((s) => s.key === "chada"), o3.totals);
+    check("pronami money in collector's hand", o3.holders.some((h) => h.name === "মানিক" && h.received === 600), o3.holders);
+    check("linked campaign shown", o3.event.campaign?.title === "দুর্গা পূজা ২০২৬", o3.event); }
+  r = await call("GET", `${F}/entries?kind=income`); check("pronami payments listed", r.data.payload.items.some((x) => x.linked && x.party === "রাম"), r.data.payload.total);
+  r = await call("POST", `${F}/entries`, { kind: "income", amount: 100, pledgeId: String(ram) }, mgr); check("pronami chada must be entered in pronami list", r.s === 400, r);
+  r = await call("PATCH", F, { campaignId: null }, mgr); r = await call("GET", F); check("unlink pronami list", r.data.payload.totals.income === before, r.data.payload.totals);
+
   r = await call("PATCH", F, { visibility: "team" }, asst); check("assistant cannot change event", r.s === 403, r);
   r = await call("PATCH", F, { visibility: "team" }, mgr); check("manager can change event", r.s === 200, r);
   r = await call("GET", F); check("team-only hidden from public", r.s === 401, r);
   r = await call("GET", F, null, stranger); check("team-only hidden from others", r.s === 403, r);
   r = await call("GET", "/api/v1/funds", null, asst); check("list shows my event", r.data.payload.length === 1 && r.data.payload[0].me.assistant, r);
   r = await call("DELETE", F, null, boss); check("events can never be deleted", r.s === 404, r);
-  r = await call("GET", F, null, mgr); check("event history recorded", r.data.payload.event.history.length === 2 && r.data.payload.event.history[1].changes[0].field === "visibility", r.data.payload.event.history);
+  r = await call("GET", F, null, mgr); check("event history recorded", r.data.payload.event.history.length === 4 && r.data.payload.event.history[3].changes[0].field === "visibility", r.data.payload.event.history);
 
   server.close(); await db.client.close(); await rs.stop();
   console.log(fails ? `\n${fails} FAILED` : "\nALL PASS"); process.exit(fails ? 1 : 0);

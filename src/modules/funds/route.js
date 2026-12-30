@@ -21,6 +21,7 @@ const signedIn = VerifyToken;
 const funds = express.Router();
 
 funds.get("/", optionalAuth, c.listEvents);
+funds.get("/campaigns", signedIn, c.campaignOptions);
 funds.post("/", requireRole(ACCESS.admin), writeLimiter, c.createEvent);
 funds.get("/:id", optionalAuth, c.overview);
 funds.patch("/:id", signedIn, writeLimiter, c.updateEvent);

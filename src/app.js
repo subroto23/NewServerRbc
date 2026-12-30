@@ -144,6 +144,7 @@ app.use("/api/v1/present", require("./modules/present/route").presentRouter);
 
 // ইভেন্ট তহবিল (পূজা বা অনুষ্ঠানের আলাদা হিসাব; public ইভেন্ট লগইন ছাড়াও দেখা যায়)
 app.use("/api/v1/funds", require("./modules/funds/route"));
+app.use("/api/v1/backup", require("./modules/backup/route"));
 
 app.use(notFound);
 app.use(errorHandler);

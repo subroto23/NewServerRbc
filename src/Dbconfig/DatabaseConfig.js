@@ -3,8 +3,10 @@ const { mongodbUrl } = require("../secret");
 
 //Mongodb Client
 const client = new MongoClient(mongodbUrl, {
-  serverSelectionTimeoutMS: 15000,
-  connectTimeoutMS: 15000,
+  // Vercel-এ একটি অনুরোধ ১০ সেকেন্ডে শেষ হতে হয়: সংযোগ আটকে থাকলে দ্রুত ছেড়ে আবার চেষ্টা
+  serverSelectionTimeoutMS: 7000,
+  connectTimeoutMS: 7000,
+  socketTimeoutMS: 30000,
   maxIdleTimeMS: 60000,
   serverApi: {
     version: ServerApiVersion.v1,
@@ -13,14 +15,41 @@ const client = new MongoClient(mongodbUrl, {
   },
 });
 
-//
+/**
+ * সংযোগ: একবার সফল হলে আর অপেক্ষা নেই। ব্যর্থ হলে (বা পরে সংযোগ ভেঙে গেলে) পরের অনুরোধে আবার চেষ্টা।
+ * index ও পুরনো তথ্য ঠিক করার কাজ পেছনে চলে, তাই প্রথম অনুরোধ আটকে থাকে না।
+ */
+let up = false;
+let connecting = null;
+let setupDone = false;
+const markDown = () => {
+  up = false;
+};
 const mongodbConnection = async () => {
-  await client.connect();
-  await client.db("rbcDatabase").command({ ping: 1 });
-  await ensureIndexes();
-  // পুরনো অ্যাকাউন্টগুলোকেও একটি করে ইউজারনেম (একবারই লাগে; পরে কিছু করার থাকে না)
-  await require("../lib/username").backfillUsernames().catch((e) => console.error("username backfill:", e.message));
-  console.log("MongoDB connected");
+  if (up) return;
+  connecting ||= (async () => {
+    await client.connect();
+    await client.db("rbcDatabase").command({ ping: 1 });
+    up = true;
+    console.log("MongoDB connected");
+    if (!setupDone) {
+      setupDone = true;
+      const setup = (async () => {
+        await ensureIndexes().catch((e) => console.error("indexes:", e.message));
+        // পুরনো অ্যাকাউন্টগুলোকেও একটি করে ইউজারনেম (একবারই লাগে; পরে কিছু করার থাকে না)
+        await require("../lib/username").backfillUsernames().catch((e) => console.error("username backfill:", e.message));
+      })();
+      try {
+        globalThis[Symbol.for("@vercel/request-context")]?.get?.()?.waitUntil?.(setup);
+      } catch {
+        /* লোকাল সার্ভারে দরকার নেই */
+      }
+      if (process.env.NODE_ENV === "test") await setup;
+    }
+  })().finally(() => {
+    connecting = null;
+  });
+  return connecting;
 };
 const userSchemaModel = client.db("rbcDatabase").collection("users");
 const Cada = client.db("rbcDatabase").collection("cadas");
@@ -56,6 +85,10 @@ const customRoles = client.db("rbcDatabase").collection("customRoles");
 const auditLogs = client.db("rbcDatabase").collection("auditLogs");
 
 async function ensureIndexes() {
+  // পুরনো ভুল নিয়ম: প্রণামীর নাম সারা ডাটাবেজে একবারই রাখা যেত, ফলে নতুন বছরের তালিকায় একই মানুষের নাম যোগ করলে ত্রুটি হতো।
+  // নাম একই তালিকার মধ্যে আলাদা থাকলেই যথেষ্ট (সেটি অ্যাপ নিজেই দেখে)।
+  const cadaIndexes = await Cada.indexes().catch(() => []);
+  if (cadaIndexes.some((i) => i.name === "name_1" && i.unique)) await Cada.dropIndex("name_1").catch((e) => console.error("drop cadas name_1:", e.message));
   await Promise.all([
     dueTransactions.createIndex({ dueId: 1, createdAt: -1 }),
     cadaPayments.createIndex({ cadaId: 1, createdAt: -1 }),
@@ -100,4 +133,5 @@ module.exports = {
   googleMeetLink,
   villagePeople,
   mongodbConnection,
+  markDown,
 };

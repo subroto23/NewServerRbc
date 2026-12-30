@@ -266,6 +266,22 @@ const ROOT = path.join(__dirname, "..");
   r = await call("DELETE", `${F2}/pledges/${sunil}`, null, boss); check("cannot delete name with money", r.s === 409, r);
   r = await call("POST", `${F}/pronami`, { campaignId: camp2 }, mgr); check("list cannot join two funds", r.s === 409, r);
 
+  // প্রণামীর পাতা (এক পাতায় সব): একসাথে নাম, একই নাম আরেক বছরের তালিকায়, বিয়োগ, জমা থাকলে মোছা যায় না
+  await db.Cada.createIndex({ name: 1 }, { unique: true }).catch(() => {});
+  await db.Cada.dropIndex("name_1").catch(() => {}); // প্রোডাকশনের পুরনো ভুল index: সার্ভার চালু হলে সরে যায় (ensureIndexes)
+  r = await call("POST", "/cada/details/bulk", { campaignId: camp2, rows: [{ name: "সুনীল দাস", fixedTk: 1 }, { name: "নতুন মানুষ", fixedTk: "৫০০" }, { name: "নতুন মানুষ" }] }, boss);
+  check("bulk add skips names already in list", r.s === 201 && r.data.payload.added === 1 && r.data.payload.skipped.length === 2, r.data);
+  const camp3 = (await db.pronamiCampaigns.insertOne({ name: "সরস্বতী পূজা", year: 2027, status: "active", published: true })).insertedId;
+  r = await call("POST", "/cada/details/bulk", { campaignId: String(camp3), rows: [{ name: "সুনীল দাস", fixedTk: 300 }] }, boss);
+  check("same person in another year's list", r.s === 201 && r.data.payload.added === 1, r.data);
+  const nm = await db.Cada.findOne({ campaignId: new (require("mongodb").ObjectId)(camp2), name: "নতুন মানুষ" });
+  check("bangla digits in dues", nm?.fixedTk === 500, nm);
+  r = await call("POST", `/cada/details/${nm._id}/payments`, { amount: 300 }, boss);
+  r = await call("POST", `/cada/details/${nm._id}/payments`, { amount: 100, minus: true }, boss);
+  check("pronami page subtract", r.s === 201 && (await db.Cada.findOne({ _id: nm._id })).paidTk === 200, r.data);
+  r = await call("DELETE", `/cada/details/${nm._id}`, null, boss); check("cannot delete a name holding money", r.s === 409, r.data);
+  r = await call("POST", "/cada/details/create", { campaignId: camp2, name: "নতুন মানুষ", fixedTk: 1 }, boss); check("duplicate name is a clear 409", r.s === 409, r.data);
+
   // চিরতরে মুছে ফেলা: কোথাও দেখা যায় না, ফেরানোও যায় না
   r = await call("POST", `${F2}/purge`, {}, mgr); check("only super admin purges", r.s === 403, r);
   r = await call("POST", `${F2}/purge`, {}, boss); check("super admin purges event", r.s === 200, r);

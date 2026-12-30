@@ -12,7 +12,7 @@ const EARN_CATEGORIES = ["village", "rbc"];
  * income-table entry are written in one transaction: either both are saved
  * or neither is.
  */
-const recordPayment = async ({ cadaId, amount, note, date, addToIncome, category, user, fixedTk }) => {
+const recordPayment = async ({ cadaId, amount, note, date, addToIncome, category, user, fixedTk, extra = {} }) => {
   const session = client.startSession();
   try {
     let result;
@@ -25,6 +25,8 @@ const recordPayment = async ({ cadaId, amount, note, date, addToIncome, category
 
       const paidBefore = toNumber(cada.paidTk);
       const paidAfter = round2(paidBefore + amount);
+      // সংশোধন (বিয়োগ) হলে জমা কখনো শূন্যের নিচে যায় না
+      if (paidAfter < 0) throw createHttpError(400, `এখন জমা আছে ${paidBefore} টাকা; এর বেশি বিয়োগ করা যায় না`);
       const set = { paidTk: paidAfter, updatedAt: new Date() };
       if (fixedTk !== undefined) set.fixedTk = fixedTk;
       await Cada.updateOne({ _id: cadaId }, { $set: set }, { session });
@@ -60,6 +62,7 @@ const recordPayment = async ({ cadaId, amount, note, date, addToIncome, category
         paidBefore,
         paidAfter,
         earnId,
+        ...extra,
         createdBy: { email: user.email, name: user.name },
         createdAt: new Date(),
       };

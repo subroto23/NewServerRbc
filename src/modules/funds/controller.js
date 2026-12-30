@@ -30,6 +30,7 @@ const Campaigns = db.collection("pronamiCampaigns");
 const Catalog = db.collection("fundCatalog");
 const Accounts = db.collection("auth");
 const { normalize: normUser } = require("../../lib/username");
+const { RULES: UNIT_RULES, guessUnit } = require("./units");
 
 const KINDS = ["income", "expense", "advance", "refund", "out", "handover"];
 // পরিমাণের একক: ওজন গ্রামে, তরল মিলিলিটারে যোগ হয় (১ কেজি + ৫০০ গ্রাম = ১.৫ কেজি)
@@ -94,20 +95,28 @@ const committee = (list) =>
 
 /** এই ব্যবহারকারী ইভেন্টে কী করতে পারেন। সাইটের অ্যাডমিন সব ইভেন্টের ম্যানেজার। */
 const roleIn = (event, user) => {
-  if (!user) return { member: false, manager: false, assistant: false };
+  if (!user) return { member: false, manager: false, assistant: false, admin: false };
   const e = (user.email || "").toLowerCase();
   const manager = user.role === "admin" || (event.managers || []).some((p) => p.email === e);
   const assistant = !manager && (event.assistants || []).some((p) => p.email === e);
-  return { member: manager || assistant, manager, assistant };
+  return { member: manager || assistant, manager, assistant, admin: user.role === "admin" };
 };
 
+const isAdmin = (req) => req.user?.role === "admin";
+/** মুছে ফেলা জিনিস কোনো হিসাবে আসে না; সুপার অ্যাডমিন চাইলে ফিরিয়ে আনতে পারেন। */
+const LIVE = { deleted: { $ne: true } };
+const needAdmin = (req) => {
+  if (!req.user) throw createHttpError(401, "লগইন করা প্রয়োজন");
+  if (!isAdmin(req)) throw createHttpError(403, "শুধু সুপার অ্যাডমিন এটি করতে পারেন");
+};
 const canView = (event, user) => event.visibility === "public" || (user && (event.visibility === "members" || roleIn(event, user).member));
 
 const loadEvent = async (req) => {
   const id = oid(req.params.id);
   if (!id) throw createHttpError(400, "অবৈধ আইডি");
   const event = await Events.findOne({ _id: id });
-  if (!event) throw createHttpError(404, "ইভেন্টটি পাওয়া যায়নি");
+  // লুকানো বা মুছে ফেলা ইভেন্ট শুধু সুপার অ্যাডমিন দেখেন (ফিরিয়ে আনার জন্য)
+  if (!event || event.purged || ((event.hidden || event.deleted) && !isAdmin(req))) throw createHttpError(404, "ইভেন্টটি পাওয়া যায়নি");
   return event;
 };
 const needView = async (req) => {
@@ -290,6 +299,8 @@ const publicEvent = (event, me) => ({
   managers: (event.managers || []).map((p) => teamView(p, me)),
   assistants: (event.assistants || []).map((p) => teamView(p, me)),
   updatedAt: event.updatedAt,
+  ...(event.hidden ? { hidden: true } : {}),
+  ...(event.deleted ? { deleted: true } : {}),
   history: safeHistory(event.history, me),
 });
 
@@ -379,15 +390,15 @@ const updateEvent = async (req, res, next) => {
 const listEvents = async (req, res, next) => {
   try {
     const all = await Events.find({}, { projection: { committee: 0 } }).sort({ createdAt: -1 }).limit(200).toArray();
-    const visible = all.filter((e) => canView(e, req.user));
+    const visible = all.filter((e) => !e.deleted && (!e.hidden || isAdmin(req)) && canView(e, req.user));
     const ids = visible.map((e) => e._id);
     const sums = ids.length
       ? await Entries.aggregate([
-          { $match: { eventId: { $in: ids }, status: "approved" } },
+          { $match: { eventId: { $in: ids }, status: "approved", ...LIVE } },
           { $group: { _id: { e: "$eventId", k: "$kind", adv: { $cond: [{ $ifNull: ["$advanceId", false] }, true, false] } }, sum: { $sum: "$amount" } } },
         ]).toArray()
       : [];
-    const pend = ids.length ? await Entries.aggregate([{ $match: { eventId: { $in: ids }, status: "pending" } }, { $group: { _id: "$eventId", n: { $sum: 1 } } }]).toArray() : [];
+    const pend = ids.length ? await Entries.aggregate([{ $match: { eventId: { $in: ids }, status: "pending", ...LIVE } }, { $group: { _id: "$eventId", n: { $sum: 1 } } }]).toArray() : [];
     const payload = visible.map((e) => {
       const me = roleIn(e, req.user);
       const mine = sums.filter((x) => String(x._id.e) === String(e._id));
@@ -415,14 +426,14 @@ const listEvents = async (req, res, next) => {
 const linkedPronami = async (event) => {
   if (!event.campaignId) return { pledges: [], entries: [], campaign: null };
   const [campaign, people] = await Promise.all([
-    Campaigns.findOne({ _id: event.campaignId }, { projection: { name: 1, year: 1, status: 1 } }),
-    Cada.find({ campaignId: event.campaignId }, { projection: { name: 1, fixedTk: 1, paidTk: 1 } }).sort({ name: 1 }).toArray(),
+    Campaigns.findOne({ _id: event.campaignId }, { projection: { name: 1, year: 1, status: 1, published: 1, current: 1 } }),
+    Cada.find({ campaignId: event.campaignId }, { projection: { name: 1, fixedTk: 1, paidTk: 1, group: 1, phone: 1, note: 1 } }).sort({ name: 1 }).toArray(),
   ]);
   const byId = Object.fromEntries(people.map((p) => [String(p._id), p]));
   const pays = people.length ? await CadaPayments.find({ cadaId: { $in: people.map((p) => p._id) } }).toArray() : [];
-  const pledges = people.map((p) => ({ _id: p._id, name: p.name, amount: Number(p.fixedTk) || 0, group: "", linked: true }));
+  const pledges = people.map((p) => ({ _id: p._id, name: p.name, amount: Number(p.fixedTk) || 0, group: p.group || "", phone: p.phone || "", note: p.note || "", linked: true }));
   const entries = pays
-    .filter((x) => Number(x.amount) > 0)
+    .filter((x) => Number(x.amount) !== 0)
     .map((x) => ({
       _id: x._id,
       eventId: event._id,
@@ -430,10 +441,10 @@ const linkedPronami = async (event) => {
       amount: Number(x.amount),
       date: ISO.test(x.date) ? x.date : new Date(x.createdAt || Date.now()).toISOString().slice(0, 10),
       party: byId[String(x.cadaId)]?.name || x.name || "",
-      note: x.note || "",
+      note: x.note || (Number(x.amount) < 0 ? "সংশোধন (বিয়োগ)" : ""),
       method: "cash",
       source: "chada",
-      sourceLabel: "প্রণামীর তালিকা",
+      sourceLabel: Number(x.amount) < 0 ? "প্রণামী সংশোধন" : "প্রণামীর তালিকা",
       pledgeId: x.cadaId,
       holder: x.createdBy?.name || x.createdBy?.email || "",
       status: "approved",
@@ -442,7 +453,7 @@ const linkedPronami = async (event) => {
       createdAt: x.createdAt ? new Date(x.createdAt) : new Date(0),
       history: [],
     }));
-  return { pledges, entries, campaign: campaign && { _id: campaign._id, title: `${campaign.name} ${bnYear(campaign.year)}`, status: campaign.status } };
+  return { pledges, entries, campaign: campaign && { _id: campaign._id, title: `${campaign.name} ${bnYear(campaign.year)}`, status: campaign.status, published: campaign.published !== false, current: Boolean(campaign.current) } };
 };
 
 /** GET /funds/campaigns — ইভেন্টের সাথে যুক্ত করার জন্য প্রণামীর তালিকাগুলোর নাম। */
@@ -461,15 +472,15 @@ const overview = async (req, res, next) => {
     const { event: raw, me } = await needView(req);
     const event = await freshTeam(raw);
     const [entries, items, pledges] = await Promise.all([
-      Entries.find({ eventId: event._id, status: "approved" }).toArray(),
+      Entries.find({ eventId: event._id, status: "approved", ...LIVE }).toArray(),
       Items.find({ eventId: event._id, removed: { $ne: true } }).sort({ order: 1, createdAt: 1 }).toArray(),
-      Pledges.find({ eventId: event._id }).sort({ name: 1 }).toArray(),
+      Pledges.find({ eventId: event._id, ...LIVE }).sort({ name: 1 }).toArray(),
     ]);
     const linked = await linkedPronami(event);
     entries.push(...linked.entries);
     event.campaign = linked.campaign;
     const calc = computeTotals(event, entries, items, pledges.concat(linked.pledges));
-    const pending = me.member ? await Entries.countDocuments({ eventId: event._id, status: "pending" }) : 0;
+    const pending = me.member ? await Entries.countDocuments({ eventId: event._id, status: "pending", ...LIVE }) : 0;
     const recent = entries
       .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt)
       .slice(0, 30)
@@ -526,10 +537,10 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
     e.sourceLabel = s(b.sourceLabel, 80);
     if (b.pledgeId) {
       e.pledgeId = oid(b.pledgeId);
-      const p = e.pledgeId && (await Pledges.findOne({ _id: e.pledgeId, eventId: event._id }));
+      const p = e.pledgeId && (await Pledges.findOne({ _id: e.pledgeId, eventId: event._id, ...LIVE }));
       if (!p) {
         const linked = event.campaignId && (await Cada.findOne({ _id: e.pledgeId, campaignId: event.campaignId }));
-        if (linked) throw createHttpError(400, "এই নামের চাঁদা প্রণামীর তালিকায় জমা করুন; এখানে নিজে থেকে চলে আসবে");
+        if (linked) throw createHttpError(400, "প্রণামীর জমা “চাঁদা” পাতায় নামের পাশের “জমা” দিয়ে লিখুন; সব জায়গায় নিজে থেকে হালনাগাদ হবে");
         throw createHttpError(400, "ধার্য চাঁদার তালিকায় নামটি পাওয়া যায়নি");
       }
       e.source = "chada";
@@ -556,7 +567,7 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
   if (!e.holder && req) e.holder = who(req).name;
   if ((kind === "expense" || kind === "refund") && b.advanceId) {
     e.advanceId = oid(b.advanceId);
-    const a = e.advanceId && (await Entries.findOne({ _id: e.advanceId, eventId: event._id, kind: "advance", status: { $ne: "rejected" } }));
+    const a = e.advanceId && (await Entries.findOne({ _id: e.advanceId, eventId: event._id, kind: "advance", status: { $ne: "rejected" }, ...LIVE }));
     if (!a) throw createHttpError(400, "অগ্রিমটি পাওয়া যায়নি");
     if (kind === "refund" && !e.party) e.party = a.party;
   }
@@ -568,7 +579,7 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
 const listEntries = async (req, res, next) => {
   try {
     const { event, me } = await needView(req);
-    const f = { eventId: event._id };
+    const f = { eventId: event._id, ...LIVE };
     const st = s(req.query.status, 20);
     if (!me.member) f.status = "approved";
     else if (["pending", "approved", "rejected"].includes(st)) f.status = st;
@@ -640,7 +651,7 @@ const createEntry = async (req, res, next) => {
 const loadEntry = async (req, event) => {
   const id = oid(req.params.eid);
   if (!id) throw createHttpError(400, "অবৈধ আইডি");
-  const entry = await Entries.findOne({ _id: id, eventId: event._id });
+  const entry = await Entries.findOne({ _id: id, eventId: event._id, ...LIVE });
   if (!entry) throw createHttpError(404, "এন্ট্রিটি পাওয়া যায়নি");
   return entry;
 };
@@ -680,7 +691,7 @@ const review = async (req, res, next) => {
       ? { status: "approved", approvedBy: who(req), approvedAt: new Date(), rejectReason: "" }
       : { status: "rejected", approvedBy: who(req), approvedAt: new Date(), rejectReason: s(req.body?.reason, 300) };
     if (!approve && !set.rejectReason) throw createHttpError(400, "বাতিলের কারণ লিখুন");
-    const targets = await Entries.find({ eventId: event._id, _id: { $in: ids }, status: { $ne: set.status } }, { projection: { status: 1 } }).toArray();
+    const targets = await Entries.find({ eventId: event._id, _id: { $in: ids }, status: { $ne: set.status }, ...LIVE }, { projection: { status: 1 } }).toArray();
     if (targets.length) {
       await Entries.bulkWrite(
         targets.map((t) => ({
@@ -737,13 +748,17 @@ const createItem = async (req, res, next) => {
     const skipped = [];
     list.forEach((b, i) => {
       const it = readItem({ order: Date.now() + i, ...b });
+      // একক না দিলে নাম দেখে স্বাভাবিক একক (ডাব নারকেল → টি, ময়দা → কেজি)
+      if (b.unit === undefined && !it.unit) it.unit = guessUnit(it.name);
       const dup = have.find((x) => sameName(x.name, it.name)) || docs.find((x) => sameName(x.name, it.name));
       if (dup) return skipped.push({ name: it.name, group: dup.group || GENERAL });
       docs.push({ eventId: event._id, ...it, createdBy: who(req), createdAt: new Date(), history: [trace(req, "create")] });
     });
     if (single && skipped.length) throw createHttpError(409, `"${skipped[0].name}" ফর্দে আগে থেকেই আছে (${skipped[0].group})`);
     if (docs.length) await Items.insertMany(docs);
-    if (req.body?.saveToCatalog && docs.length) {
+    // নতুন নাম নিজে থেকে সাজেশনে যোগ হয় (পরের বার টাইপ করতে হবে না); আলাদা করে তালিকা সামলাতে হয় না
+    if (docs.length && req.body?.saveToCatalog !== false) {
+      await ensureSeed();
       await addToCatalog(req, docs.map((d) => ({ list: s(req.body.list, 80) || DEFAULT_LIST, group: d.group, name: d.name, unit: d.unit, qty: d.qty, price: d.qty && d.unitPrice ? d.unitPrice * d.qty : d.budget })), { quiet: true });
     }
     res.status(201).send({ success: true, payload: docs, skipped });
@@ -781,8 +796,8 @@ const removeItem = async (req, res, next) => {
     const { event, me } = await needMember(req);
     const old = await loadItem(req, event);
     if (!me.manager && old.createdBy?.email !== req.user.email.toLowerCase()) throw createHttpError(403, "অন্যের যোগ করা খাত শুধু ম্যানেজার সরাতে পারেন");
-    const used = await Entries.countDocuments({ itemId: old._id, status: { $ne: "rejected" } });
-    if (used) throw createHttpError(409, `এই খাতে ${bnYear(used)}টি লেনদেন লেখা আছে, তাই সরানো যায় না`);
+    const used = await Entries.countDocuments({ itemId: old._id, status: { $ne: "rejected" }, ...LIVE });
+    if (used && !isAdmin(req)) throw createHttpError(409, `এই খাতে ${bnYear(used)}টি লেনদেন লেখা আছে, তাই সরানো যায় না`);
     await Items.updateOne({ _id: old._id }, { $set: { removed: true, removedAt: new Date(), removedBy: who(req) }, $push: { history: trace(req, "remove") } });
     res.send({ success: true, payload: { _id: old._id } });
   } catch (e) {
@@ -815,7 +830,7 @@ const ensureSeed = async () => {
   if (seeded) return;
   if (!(await Catalog.estimatedDocumentCount())) {
     const now = new Date();
-    await Catalog.insertMany(seed.rows.map(([group, name, qty, unit, price], order) => ({ list: seed.list, group, name, qty, unit, price, order, createdBy: { name: "২০২৪-এর হিসাব থেকে", email: "" }, createdAt: now })));
+    await Catalog.insertMany(seed.rows.map(([group, name, qty, unit, price], order) => ({ list: seed.list, group, name, qty, unit: unit || guessUnit(name), price, order, createdBy: { name: "শুরুর সাজেশন", email: "" }, createdAt: now })));
   }
   seeded = true;
 };
@@ -858,7 +873,9 @@ const catalog = async (req, res, next) => {
     await ensureSeed();
     const [items, can] = await Promise.all([Catalog.find({}, { projection: { createdBy: 0, history: 0 } }).sort({ list: 1, order: 1 }).limit(5000).toArray(), catalogRole(req)]);
     const lists = [...new Set(items.map((i) => i.list))].sort((a, b) => (a === DEFAULT_LIST ? -1 : b === DEFAULT_LIST ? 1 : a.localeCompare(b)));
-    res.send({ success: true, payload: { lists, items, can, note: seed.note } });
+    // একক ফাঁকা থাকলে নাম দেখে স্বাভাবিক একক; নিয়মগুলো ফ্রন্টেন্ডেও যায় (নতুন লেখা নামের জন্য)
+    const rows = items.map((i) => (i.unit ? i : { ...i, unit: guessUnit(i.name) }));
+    res.send({ success: true, payload: { lists, items: rows, can, note: seed.note, unitRules: UNIT_RULES } });
   } catch (e) {
     next(e);
   }
@@ -957,6 +974,11 @@ const createPledge = async (req, res, next) => {
   try {
     const { event } = await needMember(req);
     const list = Array.isArray(req.body?.pledges) ? req.body.pledges.slice(0, 1000) : [req.body || {}];
+    // প্রণামীর তালিকা যুক্ত থাকলে নামগুলো সেখানেই যায়: প্রণামী পাতা, তহবিল, সবখানে একই তালিকা
+    if (event.campaignId) {
+      const r = await addToPronami(req, event.campaignId, list.map(readPledge));
+      return res.status(201).send({ success: true, payload: r.docs, skipped: r.skipped });
+    }
     const docs = list.map((b) => ({ eventId: event._id, ...readPledge(b), createdBy: who(req), createdAt: new Date(), history: [trace(req, "create")] }));
     await Pledges.insertMany(docs);
     res.status(201).send({ success: true, payload: docs });
@@ -968,7 +990,8 @@ const updatePledge = async (req, res, next) => {
   try {
     const { event } = await needMember(req);
     const id = oid(req.params.pid);
-    const old = id && (await Pledges.findOne({ _id: id, eventId: event._id }));
+    if (event.campaignId && id && (await Cada.findOne({ _id: id, campaignId: event.campaignId }, { projection: { _id: 1 } }))) return res.send({ success: true, payload: await editPronami(req, event, id) });
+    const old = id && (await Pledges.findOne({ _id: id, eventId: event._id, ...LIVE }));
     if (!old) throw createHttpError(404, "নামটি পাওয়া যায়নি");
     const set = readPledge({ ...old, ...req.body });
     const changes = diff(old, set);
@@ -979,11 +1002,351 @@ const updatePledge = async (req, res, next) => {
     next(e);
   }
 };
+// ---------- প্রণামী: তহবিল ও প্রণামীর পাতা একই তালিকা ----------
+/**
+ * তহবিলের সাথে প্রণামীর তালিকা যুক্ত থাকলে ধার্য, জমা, সংশোধন সব প্রণামীর তালিকায় (cadas / cadaPayments) লেখা হয়।
+ * ফলে ম্যানেজার এক জায়গায় লিখলেই তহবিলের আয়, চাঁদার তালিকা আর প্রণামীর পাতা নিজে থেকে মিলে যায়।
+ */
+const Pronami = require("../../Controller/Cada/campaigns");
+const ledger = require("../../Controller/Cada/cadaLedger");
+const nameRx = (n) => new RegExp(`^${escRx(n)}$`, "i");
+
+const addToPronami = async (req, campaignId, rows) => {
+  await Pronami.assertOpen(campaignId);
+  const have = await Cada.find({ campaignId }, { projection: { name: 1 } }).toArray();
+  const docs = [];
+  const skipped = [];
+  const now = new Date();
+  for (const r of rows) {
+    if (have.some((x) => sameName(x.name, r.name)) || docs.some((x) => sameName(x.name, r.name))) {
+      skipped.push({ name: r.name });
+      continue;
+    }
+    docs.push({ campaignId, name: r.name, fixedTk: r.amount || 0, paidTk: 0, group: r.group || "", phone: r.phone || "", note: r.note || "", createdAt: now, createdBy: req.user.email });
+  }
+  if (docs.length) await Cada.insertMany(docs);
+  return { docs, skipped };
+};
+
+const editPronami = async (req, event, id) => {
+  await Pronami.assertOpen(event.campaignId);
+  const old = await Cada.findOne({ _id: id, campaignId: event.campaignId });
+  const b = req.body || {};
+  const set = readPledge({ name: old.name, amount: old.fixedTk, group: old.group, phone: old.phone, note: old.note, ...b });
+  if (!sameName(set.name, old.name) && (await Cada.findOne({ campaignId: event.campaignId, _id: { $ne: id }, name: nameRx(set.name) }))) throw createHttpError(409, `${set.name} নামটি তালিকায় আগেই আছে`);
+  await Cada.updateOne({ _id: id }, { $set: { name: set.name, fixedTk: set.amount, group: set.group, phone: set.phone, note: set.note, updatedAt: new Date(), updatedBy: req.user.email } });
+  return { _id: id, ...set };
+};
+
+/**
+ * POST /funds/:id/pledges/:pid/pay { amount, minus, note, date } — প্রণামী জমা (একজন বারবার দিতে পারেন)।
+ * minus: true হলে ভুল জমা সংশোধন (বিয়োগ), শুধু ম্যানেজার; জমা কখনো শূন্যের নিচে যায় না।
+ */
+const payPledge = async (req, res, next) => {
+  try {
+    const { event, me } = await needMember(req);
+    if (!event.campaignId) throw createHttpError(400, "এই তহবিলে প্রণামীর তালিকা যুক্ত নেই; “জমা” দিয়ে আয়ের এন্ট্রি লিখুন");
+    const id = oid(req.params.pid);
+    const cada = id && (await Cada.findOne({ _id: id, campaignId: event.campaignId }));
+    if (!cada) throw createHttpError(404, "নামটি পাওয়া যায়নি");
+    await Pronami.assertOpen(event.campaignId);
+    const amount = money(req.body?.amount);
+    if (!(amount > 0)) throw createHttpError(400, "টাকার পরিমাণ সঠিক নয়");
+    const minus = req.body?.minus === true;
+    if (minus && !me.manager) throw createHttpError(403, "জমা থেকে বিয়োগ (সংশোধন) শুধু ম্যানেজার করতে পারেন");
+    const note = s(req.body?.note, 300) || (minus ? "সংশোধন (বিয়োগ)" : "");
+    const p = await ledger.recordPayment({
+      cadaId: id,
+      amount: minus ? -amount : amount,
+      note,
+      date: ISO.test(req.body?.date) ? req.body.date : today(),
+      addToIncome: false,
+      category: "village",
+      user: { email: req.user.email, name: req.user.name || req.user.email },
+      extra: { fundId: event._id },
+    });
+    if (!minus) ledger.notify(p.name, p.amount);
+    res.status(201).send({ success: true, payload: p });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** তহবিলের নাম থেকে প্রণামীর তালিকার নাম ও সাল ("দুর্গাপূজা ২০২৭" → "দুর্গাপূজা", 2027)। */
+const splitTitle = (event) => {
+  const en = String(event.title || "").replace(/[০-৯]/g, (d) => "০১২৩৪৫৬৭৮৯".indexOf(d));
+  const m = en.match(/(20\d\d)\s*$/);
+  const year = m ? Number(m[1]) : Number(String(event.startDate || "").slice(0, 4)) || Number(today().slice(0, 4));
+  const name = (m ? String(event.title).slice(0, String(event.title).length - m[0].length) : String(event.title)).trim();
+  return { name: name || "পূজা", year };
+};
+
+/**
+ * POST /funds/:id/pronami — এই তহবিলের প্রণামীর তালিকা খোলা বা যুক্ত করা (ম্যানেজার)।
+ *   { campaignId }                       আগের কোনো তালিকা যুক্ত করা
+ *   { names: [...], copyFrom, copyAmounts } নতুন তালিকা: গ্রামবাসীর নাম বা আগের তালিকার নাম দিয়ে শুরু
+ * তহবিলে আগে থেকে লেখা ধার্য নামগুলো (জমা না থাকলে) নতুন তালিকায় চলে যায়, যাতে দুই জায়গায় আলাদা তালিকা না থাকে।
+ * প্রণামী পাতায় সবার জন্য দেখানো ঠিক করেন শুধু সুপার অ্যাডমিন (PATCH)।
+ */
+const linkPronami = async (req, res, next) => {
+  try {
+    const { event } = await needManager(req);
+    if (event.campaignId) throw createHttpError(409, "এই তহবিলে আগেই প্রণামীর তালিকা যুক্ত আছে");
+    const own = await Pledges.find({ eventId: event._id, ...LIVE }).toArray();
+    const paidOwn = own.length ? await Entries.countDocuments({ eventId: event._id, pledgeId: { $in: own.map((p) => p._id) }, status: { $ne: "rejected" }, ...LIVE }) : 0;
+    if (paidOwn) throw createHttpError(409, "এই তহবিলের চাঁদার তালিকায় জমা লেখা আছে, তাই প্রণামীর তালিকা যুক্ত করা যাবে না; আগের মতোই এখানে চলবে");
+    const b = req.body || {};
+    let campaign;
+    if (b.campaignId) {
+      campaign = oid(String(b.campaignId)) && (await Campaigns.findOne({ _id: oid(String(b.campaignId)) }));
+      if (!campaign) throw createHttpError(404, "প্রণামীর তালিকাটি পাওয়া যায়নি");
+      const taken = await Events.findOne({ campaignId: campaign._id, _id: { $ne: event._id }, purged: { $ne: true }, deleted: { $ne: true } }, { projection: { title: 1 } });
+      if (taken) throw createHttpError(409, `এই তালিকা “${taken.title}” তহবিলে যুক্ত আছে`);
+    } else {
+      await Pronami.ensureCampaigns();
+      const fields = Pronami.readFields({ ...splitTitle(event), ...(b.name ? { name: b.name } : {}), ...(b.year ? { year: b.year } : {}) });
+      const dup = await Campaigns.findOne({ name: nameRx(fields.name), year: fields.year });
+      if (dup) {
+        const taken = await Events.findOne({ campaignId: dup._id, purged: { $ne: true }, deleted: { $ne: true } }, { projection: { title: 1 } });
+        if (taken) throw createHttpError(409, `“${Pronami.titleOf(dup)}” তালিকাটি “${taken.title}” তহবিলে যুক্ত আছে; অন্য নাম বা সাল দিন`);
+        campaign = dup; // একই নাম ও সালের খালি/আলাদা তালিকা থাকলে সেটিই যুক্ত হয়
+      } else {
+        const admin = isAdmin(req);
+        const doc = { note: "", status: "active", ...fields, published: admin && b.published !== false, current: false, createdAt: new Date(), createdBy: req.user.email, fundId: event._id };
+        const r = await Campaigns.insertOne(doc);
+        campaign = { _id: r.insertedId, ...doc };
+        if (admin && b.current) {
+          await Campaigns.updateMany({ _id: { $ne: campaign._id } }, { $set: { current: false } });
+          await Campaigns.updateOne({ _id: campaign._id }, { $set: { current: true } });
+        }
+      }
+      // শুরুর নাম: তহবিলের নিজের ধার্য তালিকা, তারপর আগের তালিকা বা গ্রামবাসীর নাম
+      const rows = own.map((p) => ({ name: p.name, amount: Number(p.amount) || 0, group: p.group, phone: p.phone, note: p.note }));
+      if (b.copyFrom && oid(String(b.copyFrom))) {
+        const prev = await Cada.find({ campaignId: oid(String(b.copyFrom)) }, { projection: { name: 1, fixedTk: 1, group: 1, phone: 1 } }).sort({ name: 1 }).limit(2000).toArray();
+        rows.push(...prev.map((p) => ({ name: p.name, amount: b.copyAmounts ? Number(p.fixedTk) || 0 : 0, group: p.group || "", phone: p.phone || "" })));
+      }
+      for (const n of (Array.isArray(b.names) ? b.names : []).slice(0, 2000)) {
+        const name = s(typeof n === "string" ? n : n?.name, 120);
+        if (name) rows.push({ name, amount: money(typeof n === "object" ? n?.amount || 0 : 0) || 0 });
+      }
+      await addToPronami(req, campaign._id, rows);
+    }
+    if (own.length) await Pledges.updateMany({ _id: { $in: own.map((p) => p._id) } }, { $set: { ...gone(req), movedTo: campaign._id }, $push: { history: trace(req, "update", [], "প্রণামীর তালিকায় সরানো হয়েছে") } });
+    await Events.updateOne({ _id: event._id }, { $set: { campaignId: campaign._id, updatedAt: new Date(), updatedBy: who(req) }, $push: { history: trace(req, "update", [{ field: "campaignId", label: LABELS.campaignId, from: "", to: Pronami.titleOf(campaign) }]) } });
+    res.status(201).send({ success: true, payload: { _id: campaign._id, title: Pronami.titleOf(campaign) } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** PATCH /funds/:id/pronami { published, current } — প্রণামী পাতায় এই তহবিলের তালিকা দেখানো (শুধু সুপার অ্যাডমিন)। */
+const pronamiShow = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    if (!event.campaignId) throw createHttpError(400, "আগে প্রণামীর তালিকা খুলুন");
+    const set = {};
+    if (req.body?.published !== undefined) set.published = Boolean(req.body.published);
+    if (Object.keys(set).length) await Campaigns.updateOne({ _id: event.campaignId }, { $set: { ...set, updatedAt: new Date(), updatedBy: req.user.email } });
+    if (req.body?.current === true) {
+      await Campaigns.updateMany({ _id: { $ne: event.campaignId } }, { $set: { current: false } });
+      await Campaigns.updateOne({ _id: event.campaignId }, { $set: { current: true, published: true } });
+    }
+    const c = await Campaigns.findOne({ _id: event.campaignId }, { projection: { published: 1, current: 1 } });
+    res.send({ success: true, payload: { published: c.published !== false, current: Boolean(c.current) } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** DELETE /funds/:id/pronami — তালিকা আলাদা করা (তালিকা ও জমা প্রণামীর পাতায় থেকে যায়)। শুধু সুপার অ্যাডমিন। */
+const unlinkPronami = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    if (!event.campaignId) return res.send({ success: true, payload: null });
+    const c = await Campaigns.findOne({ _id: event.campaignId }, { projection: { name: 1, year: 1 } });
+    await Events.updateOne({ _id: event._id }, { $set: { campaignId: null, updatedAt: new Date(), updatedBy: who(req) }, $push: { history: trace(req, "update", [{ field: "campaignId", label: LABELS.campaignId, from: Pronami.titleOf(c), to: "" }]) } });
+    res.send({ success: true, payload: null });
+  } catch (e) {
+    next(e);
+  }
+};
+
+// ---------- সুপার অ্যাডমিন: লুকানো, মুছে ফেলা ও ফিরিয়ে আনা ----------
+// কিছুই ডেটাবেজ থেকে একেবারে মোছা হয় না: "মুছে ফেলা" চিহ্ন পড়ে, হিসাব থেকে বাদ যায়, ইতিহাসে থাকে, চাইলে ফিরিয়ে আনা যায়।
+const gone = (req) => ({ deleted: true, deletedAt: new Date(), deletedBy: who(req) });
+const back = { deleted: "", deletedAt: "", deletedBy: "" };
+
+/** PATCH /funds/:id/hidden { hidden } — ইভেন্ট লুকানো/দেখানো। লুকানো ইভেন্ট সুপার অ্যাডমিন ছাড়া কেউ দেখেন না। */
+const setHidden = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    const hidden = Boolean(req.body?.hidden);
+    if (Boolean(event.hidden) === hidden) return res.send({ success: true, payload: { _id: event._id, hidden } });
+    await Events.updateOne(
+      { _id: event._id },
+      { $set: { hidden, updatedAt: new Date(), updatedBy: who(req) }, $push: { history: trace(req, hidden ? "hide" : "unhide", [{ field: "hidden", label: "দেখা যায়", from: hidden ? "হ্যাঁ" : "না", to: hidden ? "না (লুকানো)" : "হ্যাঁ" }]) } },
+    );
+    res.send({ success: true, payload: { _id: event._id, hidden } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** DELETE /funds/:id — পুরো ইভেন্ট মুছে ফেলা (মুছে ফেলা তালিকায় যায়)। */
+const removeEvent = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    if (!event.deleted) await Events.updateOne({ _id: event._id }, { $set: gone(req), $push: { history: trace(req, "delete", [], s(req.body?.reason, 300)) } });
+    res.send({ success: true, payload: { _id: event._id } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** DELETE /funds/:id/entries/:eid — একটি লেনদেন মুছে ফেলা। */
+const removeEntry = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    const entry = await loadEntry(req, event);
+    if (entry.kind === "advance") {
+      const kids = await Entries.countDocuments({ eventId: event._id, advanceId: entry._id, status: { $ne: "rejected" }, ...LIVE });
+      if (kids) throw createHttpError(409, `এই অগ্রিম থেকে ${bnYear(kids)}টি খরচ/ফেরত লেখা আছে; আগে সেগুলো মুছুন`);
+    }
+    await Entries.updateOne({ _id: entry._id }, { $set: gone(req), $push: { history: trace(req, "delete", [], s(req.body?.reason, 300)) } });
+    res.send({ success: true, payload: { _id: entry._id } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** DELETE /funds/:id/pledges/:pid — ধার্য চাঁদার তালিকা থেকে একটি নাম মুছে ফেলা (জমা দেওয়া টাকা আয়ে থেকে যায়)। */
+const removePledge = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    const id = oid(req.params.pid);
+    // প্রণামীর তালিকার নাম: জমা না থাকলে তবেই তালিকা থেকে সরানো যায় (টাকার হিসাব হারায় না)
+    const linked = event.campaignId && id && (await Cada.findOne({ _id: id, campaignId: event.campaignId }));
+    if (linked) {
+      if (Number(linked.paidTk) > 0) throw createHttpError(409, `${linked.name}-এর জমা লেখা আছে; আগে জমা বিয়োগ করে শূন্য করুন, তারপর মুছুন`);
+      await Cada.deleteOne({ _id: id });
+      return res.send({ success: true, payload: { _id: id } });
+    }
+    const old = id && (await Pledges.findOne({ _id: id, eventId: event._id, ...LIVE }));
+    if (!old) throw createHttpError(404, "নামটি পাওয়া যায়নি");
+    await Pledges.updateOne({ _id: id }, { $set: gone(req), $push: { history: trace(req, "delete") } });
+    res.send({ success: true, payload: { _id: id } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** GET /funds/trash — মুছে ফেলা ইভেন্টগুলো; GET /funds/:id/trash — এই ইভেন্টের মুছে ফেলা লেনদেন, খাত ও নাম। */
+const trashEvents = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const list = await Events.find({ deleted: true, purged: { $ne: true } }, { projection: { title: 1, deletedAt: 1, deletedBy: 1, startDate: 1 } }).sort({ deletedAt: -1 }).limit(200).toArray();
+    res.send({ success: true, payload: list.map((e) => ({ kind: "event", _id: e._id, title: e.title, startDate: e.startDate, at: e.deletedAt, by: e.deletedBy?.name || "" })) });
+  } catch (e) {
+    next(e);
+  }
+};
+const trash = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    const [entries, items, pledges] = await Promise.all([
+      Entries.find({ eventId: event._id, deleted: true, purged: { $ne: true } }).sort({ deletedAt: -1 }).limit(500).toArray(),
+      Items.find({ eventId: event._id, removed: true, purged: { $ne: true } }).sort({ removedAt: -1 }).limit(500).toArray(),
+      Pledges.find({ eventId: event._id, deleted: true, purged: { $ne: true } }).sort({ deletedAt: -1 }).limit(500).toArray(),
+    ]);
+    res.send({
+      success: true,
+      payload: [
+        ...entries.map((x) => ({ kind: "entry", _id: x._id, title: x.party || x.category || x.sourceLabel || "", type: x.kind, amount: x.amount, date: x.date, at: x.deletedAt, by: x.deletedBy?.name || "" })),
+        ...items.map((x) => ({ kind: "item", _id: x._id, title: x.name, group: x.group || GENERAL, at: x.removedAt, by: x.removedBy?.name || "" })),
+        ...pledges.map((x) => ({ kind: "pledge", _id: x._id, title: x.name, amount: x.amount, at: x.deletedAt, by: x.deletedBy?.name || "" })),
+      ].sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0)),
+    });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** POST /funds/:id/restore { kind: "event" | "entry" | "item" | "pledge", rid } — মুছে ফেলা জিনিস ফিরিয়ে আনা। */
+const restore = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    const kind = req.body?.kind || "event";
+    const note = trace(req, "restore");
+    if (kind === "event") {
+      if (!event.deleted) return res.send({ success: true, payload: { _id: event._id } });
+      await Events.updateOne({ _id: event._id }, { $unset: back, $push: { history: note } });
+      return res.send({ success: true, payload: { _id: event._id } });
+    }
+    const rid = oid(String(req.body?.rid || ""));
+    if (!rid) throw createHttpError(400, "অবৈধ আইডি");
+    if (kind === "item") {
+      const it = await Items.findOne({ _id: rid, eventId: event._id, removed: true, purged: { $ne: true } });
+      if (!it) throw createHttpError(404, "খাতটি পাওয়া যায়নি");
+      const dup = await Items.findOne({ eventId: event._id, removed: { $ne: true }, name: new RegExp(`^${escRx(it.name)}$`, "i") });
+      if (dup) throw createHttpError(409, `"${it.name}" নামে আরেকটি খাত ফর্দে আছে, তাই ফিরিয়ে আনা যায় না`);
+      await Items.updateOne({ _id: rid }, { $set: { removed: false }, $unset: { removedAt: "", removedBy: "" }, $push: { history: note } });
+      return res.send({ success: true, payload: { _id: rid } });
+    }
+    const Col = kind === "entry" ? Entries : kind === "pledge" ? Pledges : null;
+    if (!Col) throw createHttpError(400, "কী ফিরিয়ে আনবেন, বোঝা যায়নি");
+    const doc = await Col.findOne({ _id: rid, eventId: event._id, deleted: true, purged: { $ne: true } });
+    if (!doc) throw createHttpError(404, "মুছে ফেলা তালিকায় পাওয়া যায়নি");
+    if (kind === "entry" && doc.advanceId && !(await Entries.findOne({ _id: doc.advanceId, ...LIVE }))) throw createHttpError(409, "যে অগ্রিম থেকে এই খরচ, সেটি মুছে ফেলা আছে; আগে সেটি ফিরিয়ে আনুন");
+    await Col.updateOne({ _id: rid }, { $unset: back, $push: { history: note } });
+    res.send({ success: true, payload: { _id: rid } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/**
+ * POST /funds/:id/purge { kind?: "event" | "entry" | "item" | "pledge", rid } — চিরতরে মুছে ফেলা।
+ * ব্যবহারকারীর কাছে এটি স্থায়ীভাবে মুছে যাওয়া: কোথাও দেখা যায় না, ফেরানোও যায় না।
+ * নিরাপত্তার জন্য ডেটাবেজে "purged" চিহ্নসহ থেকে যায় (Google Sheet ব্যাকআপেও), তাই ভুল হলে ডেভেলপার উদ্ধার করতে পারেন।
+ */
+const purge = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    const kind = req.body?.kind || "event";
+    const mark = { purged: true, purgedAt: new Date(), purgedBy: who(req) };
+    if (kind === "event") {
+      await Events.updateOne({ _id: event._id }, { $set: { ...(event.deleted ? {} : gone(req)), ...mark }, $push: { history: trace(req, "purge") } });
+      return res.send({ success: true, payload: { _id: event._id } });
+    }
+    const rid = oid(String(req.body?.rid || ""));
+    if (!rid) throw createHttpError(400, "অবৈধ আইডি");
+    const [Col, f] = kind === "item" ? [Items, { removed: true }] : kind === "entry" ? [Entries, { deleted: true }] : kind === "pledge" ? [Pledges, { deleted: true }] : [];
+    if (!Col) throw createHttpError(400, "কী মুছবেন, বোঝা যায়নি");
+    const r = await Col.updateOne({ _id: rid, eventId: event._id, ...f, purged: { $ne: true } }, { $set: mark, $push: { history: trace(req, "purge") } });
+    if (!r.matchedCount) throw createHttpError(404, "আগে “মুছে ফেলা” তালিকায় পাঠান, তারপর চিরতরে মুছুন");
+    res.send({ success: true, payload: { _id: rid } });
+  } catch (e) {
+    next(e);
+  }
+};
+
 module.exports = {
   listEvents, overview, campaignOptions, createEvent, updateEvent,
   listEntries, createEntry, updateEntry, review,
   createItem, updateItem, removeItem, renameGroup,
   catalog, catalogAdd, catalogEdit, catalogRemove, catalogGroup, findPeople,
   createPledge, updatePledge,
+  setHidden, removeEvent, removeEntry, removePledge, trashEvents, trash, restore, purge,
+  payPledge, linkPronami, pronamiShow, unlinkPronami,
   computeTotals,
 };

@@ -9,11 +9,14 @@ const ROOT = path.join(__dirname, "..");
 const sheet = new Map(); // title -> rows[][]
 let ids = 1;
 const tabIds = new Map();
+const gridOf = new Map(); // title -> { rows, cols }: আসল Google-এর মতো সীমার বাইরে লিখলে/মুছলে 400
+let fullWrites = 0;
+const colNum = (s) => [...s].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
 let failing = false;
 let calls = 0;
 const parseRange = (r) => {
   const m = decodeURIComponent(r).match(/^'(.+)'!([A-Z]+)(\d+)?(?::([A-Z]+)(\d+)?)?$/);
-  return m ? { title: m[1], row: Number(m[3] || 1) } : null;
+  return m ? { title: m[1], row: Number(m[3] || 1), col: colNum(m[2]), endCol: m[4] ? colNum(m[4]) : null, endRow: m[5] ? Number(m[5]) : null } : null;
 };
 const fake = http.createServer((req, res) => {
   let body = "";
@@ -26,18 +29,26 @@ const fake = http.createServer((req, res) => {
     const u = new URL(req.url, "http://x");
     const p = decodeURIComponent(u.pathname);
     const j = body ? JSON.parse(body) : {};
-    if (req.method === "GET" && /^\/S$/.test(p)) return send(200, { sheets: [...tabIds].map(([title, sheetId]) => ({ properties: { title, sheetId } })) });
+    if (req.method === "GET" && /^\/S$/.test(p)) return send(200, { sheets: [...tabIds].map(([title, sheetId]) => ({ properties: { title, sheetId, gridProperties: { rowCount: gridOf.get(title).rows, columnCount: gridOf.get(title).cols } } })) });
     if (p === "/S:batchUpdate") {
       const replies = (j.requests || []).map((r) => {
+        const gp = r.updateSheetProperties?.properties?.gridProperties;
+        if (gp?.rowCount) { const t = [...tabIds].find(([, id]) => id === r.updateSheetProperties.properties.sheetId)[0]; gridOf.set(t, { rows: gp.rowCount, cols: gp.columnCount }); }
         if (!r.addSheet) return {};
-        const t = r.addSheet.properties.title; const id = ids++; tabIds.set(t, id); sheet.set(t, []);
-        return { addSheet: { properties: { title: t, sheetId: id } } };
+        const t = r.addSheet.properties.title; const id = ids++; tabIds.set(t, id); sheet.set(t, []); gridOf.set(t, { rows: 1000, cols: 26 });
+        return { addSheet: { properties: { title: t, sheetId: id, gridProperties: { rowCount: 1000, columnCount: 26 } } } };
       });
       return send(200, { replies });
     }
-    if (p === "/S/values:batchUpdate") { for (const d of j.data) { const { title } = parseRange(d.range); sheet.set(title, d.values.map((r) => [...r])); } return send(200, {}); }
+    if (p === "/S/values:batchUpdate") {
+      for (const d of j.data) { const { title } = parseRange(d.range); const g = gridOf.get(title); if (d.values.length > g.rows || Math.max(...d.values.map((r) => r.length)) > g.cols) return send(400, { error: { message: `Range ('${title}') exceeds grid limits` } }); }
+      if (j.data.length > 6) fullWrites++;
+      for (const d of j.data) { const { title } = parseRange(d.range); sheet.set(title, d.values.map((r) => [...r])); }
+      return send(200, {});
+    }
     if (p === "/S/values:batchClear") {
-      for (const r of j.ranges) { const x = parseRange(r); if (x && /![A]\d+:ZZ$/.test(decodeURIComponent(r))) sheet.set(x.title, (sheet.get(x.title) || []).slice(0, x.row - 1)); }
+      for (const r of j.ranges) { const x = parseRange(r); const g = gridOf.get(x.title); if ((x.endCol || x.col) > g.cols || (x.endRow || x.row) > g.rows) return send(400, { error: { message: `Invalid range: Range (${decodeURIComponent(r)}) exceeds grid limits. Max rows: ${g.rows}, max columns: ${g.cols}` } }); }
+      for (const r of j.ranges) { const x = parseRange(r); if (x.col === 1) sheet.set(x.title, (sheet.get(x.title) || []).slice(0, x.row - 1)); }
       return send(200, {});
     }
     let m = p.match(/^\/S\/values\/(.+):append$/);
@@ -121,6 +132,16 @@ const fake = http.createServer((req, res) => {
   r = await call("GET", "/api/v1/backup/status", null, user); check("status hidden from others", r.s === 403, r.s);
   r = await call("POST", "/api/v1/backup/sheets", null, boss); check("manual full backup", r.s === 200 && r.data.payload.tabs.length >= 5, r.data);
   r = await call("GET", "/api/v1/backup/sheets?key=cron123"); check("cron full backup", r.s === 200, r.s);
+  // প্রথমবারের পর আর পুরো ব্যাকআপ নয়: শুধু বদলানো ট্যাব হালনাগাদ (একই ট্যাবে)
+  const fullsBefore = fullWrites;
+  // অনেক কলামের কালেকশন (২৬-এর বেশি) — আগে "exceeds grid limits" ত্রুটি দিত
+  await db.earnsCollection.insertOne(Object.fromEntries(Array.from({ length: 35 }, (_, i) => [`field${i}`, i])));
+  st = await settle();
+  check("wide collection fits (grid grows)", !st.error && rowsOf("earns")[0]?.length >= 35, { err: st.error, cols: rowsOf("earns")[0]?.length });
+  await db.earnsCollection.deleteMany({});
+  st = await settle();
+  check("narrowing back clears extra columns without error", !st.error && rowsOf("earns").length <= 1, st.error);
+  check("no repeated full backups on normal writes", fullWrites === fullsBefore, { fullWrites, fullsBefore });
   const before = calls;
   for (let i = 0; i < 6; i++) await call("POST", `${F}/items`, { name: `জিনিস ${i}` }, boss);
   await settle();

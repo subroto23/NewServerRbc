@@ -59,6 +59,28 @@ app.use(
     maxAge: 86400,
   }),
 );
+// ডাটাবেজ প্রস্তুত না থাকলে (সার্ভার সবে জেগেছে বা সংযোগ ভেঙেছিল) আগে সংযোগ, তারপর অনুরোধ।
+// আটকে গেলে ৮ সেকেন্ডে স্পষ্ট বার্তা (Vercel-এর ১০ সেকেন্ডের সীমার আগেই), যাতে "সার্ভারে সমস্যা" না আসে।
+const { mongodbConnection } = require("./Dbconfig/DatabaseConfig");
+app.use((req, res, next) => {
+  if (req.path === "/" || req.path === "/health" || req.method === "OPTIONS") return next();
+  let done = false;
+  const timer = setTimeout(() => {
+    done = true;
+    if (!res.headersSent) res.status(503).send({ success: false, message: "সংযোগে সাময়িক সমস্যা, কয়েক সেকেন্ড পরে আবার চেষ্টা করুন" });
+  }, 8000);
+  mongodbConnection().then(
+    () => {
+      clearTimeout(timer);
+      if (!done) next();
+    },
+    (e) => {
+      clearTimeout(timer);
+      console.error("MongoDB connect failed:", e.message);
+      if (!done && !res.headersSent) res.status(503).send({ success: false, message: "সংযোগে সাময়িক সমস্যা, কয়েক সেকেন্ড পরে আবার চেষ্টা করুন" });
+    },
+  );
+});
 // Image uploads parse their own (larger) body before the global parser.
 app.use("/api/v1/uploads", require("./modules/uploads/route"));
 app.use(express.json({ limit: "2mb" }));

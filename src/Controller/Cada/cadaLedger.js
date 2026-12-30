@@ -93,16 +93,17 @@ const readPaymentInput = (body = {}) => ({
 const addPayment = async (req, res, next) => {
   try {
     const input = readPaymentInput(req.body);
+    // minus: ভুল জমা ঠিক করা (বিয়োগ); জমা কখনো শূন্যের নিচে যায় না
+    const minus = req.body?.minus === true || req.body?.minus === "true";
+    if (minus) input.amount = -input.amount;
     const cadaId = new ObjectId(req.params.id);
     const cada = await Cada.findOne({ _id: cadaId }, { projection: { campaignId: 1 } });
     if (cada) await require("./campaigns").assertOpen(cada.campaignId);
-    const payment = await recordPayment({ ...input, cadaId, user: req.user });
-    notify(payment.name, payment.amount);
+    const payment = await recordPayment({ ...input, note: input.note || (minus ? "সংশোধন (বিয়োগ)" : ""), cadaId, user: req.user });
+    if (!minus) notify(payment.name, payment.amount);
     return handleSuccess(res, {
       statusCode: 201,
-      message: input.addToIncome
-        ? "চাঁদা জমা হয়েছে এবং আয়ের টেবিলে যুক্ত হয়েছে"
-        : "চাঁদা জমা হয়েছে",
+      message: minus ? "বিয়োগ করা হয়েছে" : "জমা হয়েছে",
       payload: payment,
     });
   } catch (error) {
@@ -127,4 +128,40 @@ const listPayments = async (req, res, next) => {
   }
 };
 
-module.exports = { recordPayment, addPayment, listPayments, notify, readPaymentInput };
+/**
+ * POST /cada/details/bulk { campaignId, rows: [{ name, fixedTk }] } — একসাথে অনেক নাম।
+ * তালিকায় আগে থেকে থাকা নাম বাদ যায় (skipped), বাকিগুলো যোগ হয়।
+ */
+const bulkAdd = async (req, res, next) => {
+  try {
+    const { resolveCampaign, assertOpen } = require("./campaigns");
+    const campaign = await resolveCampaign(req, req.body?.campaignId || undefined);
+    if (!campaign) throw createHttpError(400, "আগে একটি প্রণামীর তালিকা তৈরি করুন");
+    await assertOpen(campaign._id);
+    const rows = (Array.isArray(req.body?.rows) ? req.body.rows : []).slice(0, 2000);
+    const have = await Cada.find({ campaignId: campaign._id }, { projection: { name: 1 } }).toArray();
+    const seen = new Set(have.map((x) => String(x.name).trim().toLowerCase()));
+    const docs = [];
+    const skipped = [];
+    const now = new Date();
+    for (const r of rows) {
+      const name = cleanText(r?.name, 120);
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) {
+        skipped.push(name);
+        continue;
+      }
+      seen.add(key);
+      const fixed = Math.max(0, round2(toNumber(r?.fixedTk)));
+      docs.push({ campaignId: campaign._id, name, fixedTk: fixed, paidTk: 0, createdAt: now, createdBy: req.user.email });
+    }
+    if (!docs.length && !skipped.length) throw createHttpError(400, "অন্তত একটি নাম লিখুন");
+    if (docs.length) await Cada.insertMany(docs);
+    return handleSuccess(res, { statusCode: 201, message: `${docs.length}টি নাম যোগ হয়েছে`, payload: { added: docs.length, skipped } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports = { recordPayment, addPayment, listPayments, notify, readPaymentInput, bulkAdd };

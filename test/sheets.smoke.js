@@ -9,11 +9,14 @@ const ROOT = path.join(__dirname, "..");
 const sheet = new Map(); // title -> rows[][]
 let ids = 1;
 const tabIds = new Map();
+const gridOf = new Map(); // title -> { rows, cols }: আসল Google-এর মতো সীমার বাইরে লিখলে/মুছলে 400
+let fullWrites = 0;
+const colNum = (s) => [...s].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
 let failing = false;
 let calls = 0;
 const parseRange = (r) => {
   const m = decodeURIComponent(r).match(/^'(.+)'!([A-Z]+)(\d+)?(?::([A-Z]+)(\d+)?)?$/);
-  return m ? { title: m[1], row: Number(m[3] || 1) } : null;
+  return m ? { title: m[1], row: Number(m[3] || 1), col: colNum(m[2]), endCol: m[4] ? colNum(m[4]) : null, endRow: m[5] ? Number(m[5]) : null } : null;
 };
 const fake = http.createServer((req, res) => {
   let body = "";
@@ -26,18 +29,38 @@ const fake = http.createServer((req, res) => {
     const u = new URL(req.url, "http://x");
     const p = decodeURIComponent(u.pathname);
     const j = body ? JSON.parse(body) : {};
-    if (req.method === "GET" && /^\/S$/.test(p)) return send(200, { sheets: [...tabIds].map(([title, sheetId]) => ({ properties: { title, sheetId } })) });
+    if (req.method === "GET" && /^\/S$/.test(p)) return send(200, { sheets: [...tabIds].map(([title, sheetId]) => ({ properties: { title, sheetId, gridProperties: { rowCount: gridOf.get(title).rows, columnCount: gridOf.get(title).cols } } })) });
     if (p === "/S:batchUpdate") {
       const replies = (j.requests || []).map((r) => {
+        const gp = r.updateSheetProperties?.properties?.gridProperties;
+        if (gp?.rowCount) { const t = [...tabIds].find(([, id]) => id === r.updateSheetProperties.properties.sheetId)[0]; gridOf.set(t, { rows: gp.rowCount, cols: gp.columnCount }); }
         if (!r.addSheet) return {};
-        const t = r.addSheet.properties.title; const id = ids++; tabIds.set(t, id); sheet.set(t, []);
-        return { addSheet: { properties: { title: t, sheetId: id } } };
+        const t = r.addSheet.properties.title; const id = ids++; tabIds.set(t, id); sheet.set(t, []); gridOf.set(t, { rows: 1000, cols: 26 });
+        return { addSheet: { properties: { title: t, sheetId: id, gridProperties: { rowCount: 1000, columnCount: 26 } } } };
       });
       return send(200, { replies });
     }
-    if (p === "/S/values:batchUpdate") { for (const d of j.data) { const { title } = parseRange(d.range); sheet.set(title, d.values.map((r) => [...r])); } return send(200, {}); }
+    if (p === "/S/values:batchGet" && req.method === "GET") {
+      // আসল Google-এর মতো: পুরো ট্যাব ('নাম') বা এক ঘর ('নাম'!A2)
+      const valueRanges = u.searchParams.getAll("ranges").map((r) => {
+        const m = r.match(/^'(.+)'(?:!([A-Z]+)(\d+))?$/);
+        if (!m || !sheet.has(m[1])) return { range: r };
+        const rows = sheet.get(m[1]);
+        if (!m[2]) return { range: r, values: rows };
+        const v = rows[Number(m[3]) - 1]?.[colNum(m[2]) - 1];
+        return { range: r, values: v === undefined ? undefined : [[v]] };
+      });
+      return send(200, { valueRanges });
+    }
+    if (p === "/S/values:batchUpdate") {
+      for (const d of j.data) { const { title } = parseRange(d.range); const g = gridOf.get(title); if (d.values.length > g.rows || Math.max(...d.values.map((r) => r.length)) > g.cols) return send(400, { error: { message: `Range ('${title}') exceeds grid limits` } }); }
+      if (j.data.length > 6) fullWrites++;
+      for (const d of j.data) { const { title } = parseRange(d.range); sheet.set(title, d.values.map((r) => [...r])); }
+      return send(200, {});
+    }
     if (p === "/S/values:batchClear") {
-      for (const r of j.ranges) { const x = parseRange(r); if (x && /![A]\d+:ZZ$/.test(decodeURIComponent(r))) sheet.set(x.title, (sheet.get(x.title) || []).slice(0, x.row - 1)); }
+      for (const r of j.ranges) { const x = parseRange(r); const g = gridOf.get(x.title); if ((x.endCol || x.col) > g.cols || (x.endRow || x.row) > g.rows) return send(400, { error: { message: `Invalid range: Range (${decodeURIComponent(r)}) exceeds grid limits. Max rows: ${g.rows}, max columns: ${g.cols}` } }); }
+      for (const r of j.ranges) { const x = parseRange(r); if (x.col === 1) sheet.set(x.title, (sheet.get(x.title) || []).slice(0, x.row - 1)); }
       return send(200, {});
     }
     let m = p.match(/^\/S\/values\/(.+):append$/);
@@ -121,11 +144,56 @@ const fake = http.createServer((req, res) => {
   r = await call("GET", "/api/v1/backup/status", null, user); check("status hidden from others", r.s === 403, r.s);
   r = await call("POST", "/api/v1/backup/sheets", null, boss); check("manual full backup", r.s === 200 && r.data.payload.tabs.length >= 5, r.data);
   r = await call("GET", "/api/v1/backup/sheets?key=cron123"); check("cron full backup", r.s === 200, r.s);
+  // প্রথমবারের পর আর পুরো ব্যাকআপ নয়: শুধু বদলানো ট্যাব হালনাগাদ (একই ট্যাবে)
+  const fullsBefore = fullWrites;
+  // অনেক কলামের কালেকশন (২৬-এর বেশি) — আগে "exceeds grid limits" ত্রুটি দিত
+  await db.earnsCollection.insertOne(Object.fromEntries(Array.from({ length: 35 }, (_, i) => [`field${i}`, i])));
+  st = await settle();
+  check("wide collection fits (grid grows)", !st.error && rowsOf("earns")[0]?.length >= 35, { err: st.error, cols: rowsOf("earns")[0]?.length });
+  await db.earnsCollection.deleteMany({});
+  st = await settle();
+  check("narrowing back clears extra columns without error", !st.error && rowsOf("earns").length <= 1, st.error);
+  check("no repeated full backups on normal writes", fullWrites === fullsBefore, { fullWrites, fullsBefore });
   const before = calls;
   for (let i = 0; i < 6; i++) await call("POST", `${F}/items`, { name: `জিনিস ${i}` }, boss);
   await settle();
   check("burst of writes batched", calls - before < 40, calls - before);
 
-  server.close(); fake.close(); await db.client.close(); await rs.stop();
+  // ---- ডাটাবেজ বন্ধ: Google Sheet থেকে শুধু দেখা, লেখা বন্ধ, অঙ্ক হুবহু এক ----
+  r = await call("POST", `${F}/pronami`, { names: [{ name: "সুনীল দাস", amount: 500 }, { name: "রতন দাস", amount: 300 }] }, boss);
+  const camp = r.data.payload._id;
+  r = await call("GET", F, null, boss); const sunil = r.data.payload.pledges.find((p) => p.name === "সুনীল দাস")._id;
+  await call("POST", `${F}/pledges/${sunil}/pay`, { amount: 200, holder: "বাদল" }, boss);
+  await call("POST", `${F}/entries`, { kind: "expense", amount: 150, category: "ধূপ", holder: "বাদল" }, boss);
+  await call("POST", `${F}/entries`, { kind: "credit", amount: 900, party: "মা স্টোর", category: "ফুল", via: "রাজু" }, boss);
+  await call("POST", `${F}/entries`, { kind: "settle", amount: 400, party: "মা স্টোর", holder: "বাদল" }, boss);
+  await call("POST", `${F}/cash-checks`, { holder: "বাদল", counted: 0, note: "পরীক্ষা" }, boss);
+  await call("PATCH", "/cada/campaigns/" + camp, { published: true }, boss);
+  st = await settle();
+  const live = (await call("GET", F, null, boss)).data.payload;
+  const liveList = (await call("GET", "/api/v1/funds", null, boss)).data.payload;
+  const liveCadas = (await call("GET", `/cada/details?campaign=${camp}`, null, boss)).data.payload;
+  const liveSt = (await call("GET", `${F}/statement?holder=${encodeURIComponent("বাদল")}`, null, boss)).data.payload;
+  await rs.stop();
+  db.markDown();
+  r = await call("GET", F, null, boss);
+  const fb = r.data.payload;
+  check("db down: fund read from sheet", r.s === 200 && r.data.fromBackup === true && Boolean(r.data.backupAt), { s: r.s, m: r.data.message });
+  check("db down: same totals", JSON.stringify(fb?.totals) === JSON.stringify(live.totals), { fb: fb?.totals, live: live.totals });
+  check("db down: same holders", JSON.stringify(fb?.holders) === JSON.stringify(live.holders), { fb: fb?.holders, live: live.holders });
+  check("db down: same pledges paid/due", JSON.stringify(fb?.pledges.map((p) => [p.name, p.amount, p.paid, p.due])) === JSON.stringify(live.pledges.map((p) => [p.name, p.amount, p.paid, p.due])), fb?.pledges);
+  check("db down: same shop dues, payables, categories", JSON.stringify([fb?.shops, fb?.payables, fb?.byCategory]) === JSON.stringify([live.shops, live.payables, live.byCategory]) && live.shops[0]?.due === 500, { fb: fb?.shops, live: live.shops });
+  check("db down: cash checks kept", JSON.stringify(fb?.cashChecks?.map((c) => [c.holder, c.expected, c.counted, c.diff])) === JSON.stringify(live.cashChecks.map((c) => [c.holder, c.expected, c.counted, c.diff])) && live.cashChecks.length === 1, fb?.cashChecks);
+  r = await call("GET", `${F}/statement?holder=${encodeURIComponent("বাদল")}`, null, boss);
+  check("db down: same statement", r.s === 200 && r.data.fromBackup && JSON.stringify(r.data.payload.rows.map((x) => [x.kind, x.in, x.out, x.balance])) === JSON.stringify(liveSt.rows.map((x) => [x.kind, x.in, x.out, x.balance])) && r.data.payload.summary.balance === liveSt.summary.balance, { fb: r.data.payload?.rows, live: liveSt.rows });
+  r = await call("GET", `${F}/statement?holder=${encodeURIComponent("বাদল")}`, null, user); check("db down: statement permission still applies", r.s === 403, r.s);
+  r = await call("GET", "/api/v1/funds", null, boss);
+  check("db down: fund list same", r.s === 200 && JSON.stringify(r.data.payload.map((e) => [e._id, e.totals])) === JSON.stringify(liveList.map((e) => [e._id, e.totals])), r.data);
+  r = await call("GET", `/cada/details?campaign=${camp}`, null, boss);
+  check("db down: pronami list same", r.s === 200 && JSON.stringify(r.data.payload.map((x) => [x.name, x.fixedTk, x.paidTk])) === JSON.stringify(liveCadas.map((x) => [x.name, x.fixedTk, x.paidTk])), r.data);
+  r = await call("GET", `/cada/details?campaign=${camp}`, null, user); check("db down: permissions still apply", r.s === 403, r.s);
+  r = await call("POST", `${F}/entries`, { kind: "income", amount: 1 }, boss); check("db down: writes refused clearly (no double/lost money)", r.s === 503 && /লেখা যাবে না/.test(r.data.message), r.data);
+
+  server.close(); fake.close(); await db.client.close().catch(() => {});
   console.log(fails ? `\n${fails} FAILED` : "\nALL PASS"); process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -10,6 +10,8 @@
  *     advance কাউকে খরচের জন্য অগ্রিম দেওয়া
  *     refund  অগ্রিমের অব্যবহৃত টাকা ফেরত
  *     out     তহবিল থেকে অন্যত্র পাঠানো (যেমন ক্লাবের তহবিলে), খরচ হিসেবে ধরা হয় না
+ *     credit  দোকান থেকে বাকিতে কেনা: খরচ হিসেবে ধরা হয়, কিন্তু কারো হাত থেকে এখন টাকা যায় না; দোকানের বাকিতে যোগ হয়
+ *     settle  দোকানের বাকি শোধ: যাঁর হাত থেকে দিলেন তাঁর হাতের টাকা কমে; নতুন খরচ নয় (খরচ বাকিতে কেনার দিনই ধরা হয়েছে)
  *   সহকারীর এন্ট্রি "অপেক্ষমাণ" থাকে, ম্যানেজার অনুমোদন দিলে হিসাবে আসে। ম্যানেজারের নিজের এন্ট্রি সরাসরি অনুমোদিত।
  * - সবাই (লগইন ছাড়াও, ইভেন্ট "public" হলে) শুধু অনুমোদিত হিসাব দেখেন; টিম সব দেখে।
  */
@@ -30,8 +32,11 @@ const Campaigns = db.collection("pronamiCampaigns");
 const Catalog = db.collection("fundCatalog");
 const Accounts = db.collection("auth");
 const { normalize: normUser } = require("../../lib/username");
+const { RULES: UNIT_RULES, guessUnit } = require("./units");
 
-const KINDS = ["income", "expense", "advance", "refund", "out", "handover"];
+const KINDS = ["income", "expense", "advance", "refund", "out", "handover", "credit", "settle"];
+/** দোকানের নাম মেলানোর চাবি: বাড়তি ফাঁকা ও ছোট-বড় হাতের অক্ষর বাদ */
+const shopKey = (v) => String(v || "").replace(/\s+/g, " ").trim().toLowerCase();
 // পরিমাণের একক: ওজন গ্রামে, তরল মিলিলিটারে যোগ হয় (১ কেজি + ৫০০ গ্রাম = ১.৫ কেজি)
 const UNITS = { "কেজি": ["mass", 1000], "গ্রাম": ["mass", 1], "মণ": ["mass", 40000], "লিটার": ["vol", 1000], "মিলি": ["vol", 1] };
 const SOURCES = { chada: "গ্রামবাসীর চাঁদা", guest: "অতিথির অনুদান", pronami: "প্রণামী", sponsor: "স্পন্সর", transfer: "অন্য তহবিল থেকে", other: "অন্যান্য" };
@@ -94,20 +99,28 @@ const committee = (list) =>
 
 /** এই ব্যবহারকারী ইভেন্টে কী করতে পারেন। সাইটের অ্যাডমিন সব ইভেন্টের ম্যানেজার। */
 const roleIn = (event, user) => {
-  if (!user) return { member: false, manager: false, assistant: false };
+  if (!user) return { member: false, manager: false, assistant: false, admin: false };
   const e = (user.email || "").toLowerCase();
   const manager = user.role === "admin" || (event.managers || []).some((p) => p.email === e);
   const assistant = !manager && (event.assistants || []).some((p) => p.email === e);
-  return { member: manager || assistant, manager, assistant };
+  return { member: manager || assistant, manager, assistant, admin: user.role === "admin" };
 };
 
+const isAdmin = (req) => req.user?.role === "admin";
+/** মুছে ফেলা জিনিস কোনো হিসাবে আসে না; সুপার অ্যাডমিন চাইলে ফিরিয়ে আনতে পারেন। */
+const LIVE = { deleted: { $ne: true } };
+const needAdmin = (req) => {
+  if (!req.user) throw createHttpError(401, "লগইন করা প্রয়োজন");
+  if (!isAdmin(req)) throw createHttpError(403, "শুধু সুপার অ্যাডমিন এটি করতে পারেন");
+};
 const canView = (event, user) => event.visibility === "public" || (user && (event.visibility === "members" || roleIn(event, user).member));
 
 const loadEvent = async (req) => {
   const id = oid(req.params.id);
   if (!id) throw createHttpError(400, "অবৈধ আইডি");
   const event = await Events.findOne({ _id: id });
-  if (!event) throw createHttpError(404, "ইভেন্টটি পাওয়া যায়নি");
+  // লুকানো বা মুছে ফেলা ইভেন্ট শুধু সুপার অ্যাডমিন দেখেন (ফিরিয়ে আনার জন্য)
+  if (!event || event.purged || ((event.hidden || event.deleted) && !isAdmin(req))) throw createHttpError(404, "ইভেন্টটি পাওয়া যায়নি");
   return event;
 };
 const needView = async (req) => {
@@ -134,7 +147,7 @@ const LABELS = {
   title: "নাম", description: "বিবরণ", place: "স্থান", startDate: "শুরুর তারিখ", endDate: "শেষের তারিখ", status: "অবস্থা", visibility: "কারা দেখবেন",
   openingBalance: "শুরুর জমা", managers: "ম্যানেজার", assistants: "সহকারী", committee: "কমিটি",
   kind: "ধরন", amount: "পরিমাণ", date: "তারিখ", party: "নাম/পক্ষ", note: "নোট", method: "মাধ্যম", receipt: "রশিদ", source: "আয়ের উৎস",
-  sourceLabel: "উৎসের নাম", holder: "টাকা কার হাতে", toHolder: "যাঁর হাতে দেওয়া হলো", qtyNum: "পরিমাণ", qtyUnit: "একক", openingHolder: "শুরুর টাকা কার কাছে", campaignId: "প্রণামীর তালিকা", itemId: "খাত", category: "খাত", pledgeId: "ধার্য চাঁদা", advanceId: "অগ্রিম", qty: "পরিমাণ (জিনিস)",
+  sourceLabel: "উৎসের নাম", via: "কার মাধ্যমে আনা", holder: "টাকা কার হাতে", toHolder: "যাঁর হাতে দেওয়া হলো", qtyNum: "পরিমাণ", qtyUnit: "একক", openingHolder: "শুরুর টাকা কার কাছে", campaignId: "প্রণামীর তালিকা", itemId: "খাত", category: "খাত", pledgeId: "ধার্য চাঁদা", advanceId: "অগ্রিম", qty: "পরিমাণ (জিনিস)",
   name: "নাম", group: "দল", unit: "একক", unitPrice: "একক দাম", budget: "বাজেট", done: "সম্পন্ন", phone: "ফোন", rejectReason: "বাতিলের কারণ",
 };
 const show = (v) => {
@@ -157,8 +170,14 @@ const safeHistory = (h, me) => (Array.isArray(h) ? h : []).map((x) => (me.member
 // ---------- হিসাব ----------
 /** অনুমোদিত এন্ট্রি থেকে পুরো ইভেন্টের হিসাব। */
 const computeTotals = (event, entries, items, pledges) => {
-  const t = { opening: Number(event.openingBalance) || 0, income: 0, expense: 0, advanceGiven: 0, refund: 0, out: 0, cashOut: 0 };
+  const t = { opening: Number(event.openingBalance) || 0, income: 0, expense: 0, advanceGiven: 0, refund: 0, out: 0, cashOut: 0, credit: 0, settled: 0 };
   const bySource = {};
+  const byCategory = {};
+  const shops = {};
+  const shop = (name) => {
+    const k = shopKey(name) || "—";
+    return (shops[k] ||= { name: String(name || "").replace(/\s+/g, " ").trim() || "নাম নেই", credit: 0, paid: 0, count: 0, last: "", by: [] });
+  };
   const byItem = {};
   const byPledge = {};
   const adv = {};
@@ -180,6 +199,8 @@ const computeTotals = (event, entries, items, pledges) => {
     if (e.kind === "income" || e.kind === "refund") {
       hand(e.holder).in += a;
       hand(e.holder).received += a;
+    } else if (e.kind === "credit") {
+      // বাকিতে কেনা: এখন কারো হাত থেকে টাকা যায়নি
     } else if (!(e.kind === "expense" && e.advanceId)) {
       hand(e.holder).out += a;
       hand(e.holder).spent += a;
@@ -191,9 +212,20 @@ const computeTotals = (event, entries, items, pledges) => {
       const key = e.source || "other";
       bySource[key] = (bySource[key] || 0) + a;
       if (e.pledgeId) byPledge[e.pledgeId] = (byPledge[e.pledgeId] || 0) + a;
-    } else if (e.kind === "expense") {
+    } else if (e.kind === "expense" || e.kind === "credit") {
       t.expense += a;
       d.expense += a;
+      const cat = e.category || "অন্যান্য";
+      byCategory[cat] = (byCategory[cat] || 0) + a;
+      if (e.kind === "credit") {
+        t.credit += a;
+        const sh = shop(e.party);
+        sh.credit += a;
+        sh.count += 1;
+        if (e.date > sh.last) sh.last = e.date;
+        const via = e.via || e.holder;
+        if (via && !sh.by.includes(via)) sh.by.push(via);
+      }
       const key = e.itemId ? String(e.itemId) : "none";
       const bi = (byItem[key] ||= { spent: 0, count: 0, qty: {} });
       bi.spent += a;
@@ -202,7 +234,9 @@ const computeTotals = (event, entries, items, pledges) => {
         const [fam, mul] = UNITS[e.qtyUnit] || [e.qtyUnit || "একক", 1];
         bi.qty[fam] = (bi.qty[fam] || 0) + e.qtyNum * mul;
       }
-      if (e.advanceId) (adv[e.advanceId] ||= { spent: 0, refund: 0 }).spent += a;
+      if (e.kind === "credit") {
+        // নগদ যায় শোধের দিন
+      } else if (e.advanceId) (adv[e.advanceId] ||= { spent: 0, refund: 0 }).spent += a;
       else t.cashOut += a;
     } else if (e.kind === "advance") {
       t.advanceGiven += a;
@@ -213,6 +247,12 @@ const computeTotals = (event, entries, items, pledges) => {
     } else if (e.kind === "out") {
       t.out += a;
       t.cashOut += a;
+    } else if (e.kind === "settle") {
+      t.settled += a;
+      t.cashOut += a;
+      const sh = shop(e.party);
+      sh.paid += a;
+      if (e.date > sh.last) sh.last = e.date;
     }
   }
   // হাতে থাকা নগদ = শুরুর জমা + আয় + ফেরত − (সরাসরি খরচ + অগ্রিম + অন্যত্র পাঠানো)
@@ -245,13 +285,32 @@ const computeTotals = (event, entries, items, pledges) => {
   t.pledgePaid = pledgeRows.reduce((x, p) => x + Math.min(p.paid, Number(p.amount) || 0), 0);
   t.pledgeDue = pledgeRows.reduce((x, p) => x + p.due, 0);
 
+  // দোকানের বাকি: কোন দোকানে কত বাকি আছে
+  const shopRows = Object.values(shops)
+    .map((x) => ({ ...x, due: Math.max(0, x.credit - x.paid), extra: Math.max(0, x.paid - x.credit) }))
+    .sort((a, b) => b.due - a.due || a.name.localeCompare(b.name));
+  t.shopDue = shopRows.reduce((x, r) => x + r.due, 0);
+  const holderRows = Object.values(hands).map((h) => ({ ...h, balance: h.in - h.out })).filter((h) => h.in || h.out).sort((a, b) => b.balance - a.balance);
+  // কে কত পাবে: দোকানের বাকি, নিজের পকেট থেকে খরচ করা মানুষ, অগ্রিমের চেয়ে বেশি খরচ করা মানুষ
+  const payables = [
+    ...shopRows.filter((r) => r.due > 0).map((r) => ({ type: "shop", name: r.name, amount: r.due, count: r.count, last: r.last })),
+    ...holderRows.filter((h) => h.balance < 0 && h.name !== NOBODY).map((h) => ({ type: "person", name: h.name, amount: -h.balance })),
+    ...advances.filter((a) => a.left < 0).map((a) => ({ type: "advance", name: a.party, amount: -a.left })),
+  ];
+  t.payable = payables.reduce((x, p) => x + p.amount, 0);
+  // সব দেনা মিটিয়ে তহবিলে যা থাকবে
+  t.net = t.cash - t.shopDue - t.advanceOwed;
+
   return {
     totals: t,
     bySource: Object.entries(bySource).map(([key, amount]) => ({ key, label: SOURCES[key] || key, amount })).sort((a, b) => b.amount - a.amount),
     items: itemRows,
     pledges: pledgeRows,
     advances,
-    holders: Object.values(hands).map((h) => ({ ...h, balance: h.in - h.out })).filter((h) => h.in || h.out).sort((a, b) => b.balance - a.balance),
+    holders: holderRows,
+    shops: shopRows,
+    payables,
+    byCategory: Object.entries(byCategory).map(([label, amount]) => ({ label, amount })).sort((a, b) => b.amount - a.amount),
     daily: Object.values(daily).sort((a, b) => a.date.localeCompare(b.date)),
   };
 };
@@ -290,6 +349,8 @@ const publicEvent = (event, me) => ({
   managers: (event.managers || []).map((p) => teamView(p, me)),
   assistants: (event.assistants || []).map((p) => teamView(p, me)),
   updatedAt: event.updatedAt,
+  ...(event.hidden ? { hidden: true } : {}),
+  ...(event.deleted ? { deleted: true } : {}),
   history: safeHistory(event.history, me),
 });
 
@@ -321,7 +382,7 @@ const readEventBody = async (b, partial, event = {}) => {
 const createEvent = async (req, res, next) => {
   try {
     const body = await readEventBody(req.body || {}, false);
-    await checkCampaign(body);
+    await checkCampaign(body, req);
     const doc = {
       description: "", place: "", startDate: "", endDate: "", status: "active", visibility: "public", openingBalance: 0,
       managers: [], assistants: [], committee: [],
@@ -341,10 +402,30 @@ const createEvent = async (req, res, next) => {
   }
 };
 
-const checkCampaign = async (body) => {
-  if (!body.campaignId) return;
-  const c = await Campaigns.findOne({ _id: body.campaignId }, { projection: { _id: 1 } });
+/**
+ * প্রণামীর তালিকা যুক্ত/বদল করার নিয়ম (ইভেন্ট তৈরি ও সম্পাদনা দুই জায়গাতেই):
+ *  - শুধু ইভেন্টের নিজের বছরের, খোলা, অন্য কোনো তহবিলে যুক্ত নয় এমন তালিকা। আগের বছরের তালিকা কখনো নয়,
+ *    নইলে এখানে লেখা ধার্য/জমা সেই বছরের হিসাব বদলে দিত।
+ *  - তালিকা আলাদা করা (null) শুধু সুপার অ্যাডমিন।
+ */
+const checkCampaign = async (body, req, event = null) => {
+  if (body.campaignId === undefined) return;
+  const now = event?.campaignId ? String(event.campaignId) : "";
+  if (String(body.campaignId || "") === now) {
+    delete body.campaignId;
+    return;
+  }
+  if (!body.campaignId) {
+    if (!isAdmin(req)) throw createHttpError(403, "প্রণামীর তালিকা আলাদা করতে পারেন শুধু সুপার অ্যাডমিন");
+    return;
+  }
+  const c = await Campaigns.findOne({ _id: body.campaignId }, { projection: { name: 1, year: 1, status: 1 } });
   if (!c) throw createHttpError(400, "প্রণামীর তালিকাটি পাওয়া যায়নি");
+  const year = splitTitle({ title: body.title ?? event?.title, startDate: body.startDate ?? event?.startDate }).year;
+  if (Number(c.year) !== year) throw createHttpError(409, `“${Pronami.titleOf(c)}” অন্য বছরের তালিকা; যুক্ত করা যাবে না। চাঁদা ট্যাবে নতুন তালিকা খুলে সেখান থেকে নাম ও ধার্য আনুন (জমা শূন্য থেকে শুরু হবে)`);
+  if (c.status === "closed") throw createHttpError(409, "বন্ধ তালিকা যুক্ত করা যাবে না");
+  const taken = await Events.findOne({ campaignId: c._id, ...(event ? { _id: { $ne: event._id } } : {}), purged: { $ne: true }, deleted: { $ne: true } }, { projection: { title: 1 } });
+  if (taken) throw createHttpError(409, `এই তালিকা “${taken.title}” তহবিলে যুক্ত আছে`);
 };
 
 const updateEvent = async (req, res, next) => {
@@ -352,7 +433,7 @@ const updateEvent = async (req, res, next) => {
     const { event } = await needManager(req);
     const body = await readEventBody(req.body || {}, true, event);
     if (req.body?.campaignId !== undefined && !body.campaignId && req.body.campaignId) throw createHttpError(400, "ভুল প্রণামী তালিকা");
-    await checkCampaign(body);
+    await checkCampaign(body, req, event);
     if (body.managers && !body.managers.length) throw createHttpError(400, "অন্তত একজন ম্যানেজার রাখুন");
     const managers = body.managers || event.managers || [];
     if (body.assistants || body.managers) body.assistants = (body.assistants || event.assistants || []).filter((a) => !managers.some((m) => m.email === a.email));
@@ -379,22 +460,31 @@ const updateEvent = async (req, res, next) => {
 const listEvents = async (req, res, next) => {
   try {
     const all = await Events.find({}, { projection: { committee: 0 } }).sort({ createdAt: -1 }).limit(200).toArray();
-    const visible = all.filter((e) => canView(e, req.user));
+    const visible = all.filter((e) => !e.deleted && (!e.hidden || isAdmin(req)) && canView(e, req.user));
     const ids = visible.map((e) => e._id);
-    const sums = ids.length
-      ? await Entries.aggregate([
-          { $match: { eventId: { $in: ids }, status: "approved" } },
-          { $group: { _id: { e: "$eventId", k: "$kind", adv: { $cond: [{ $ifNull: ["$advanceId", false] }, true, false] } }, sum: { $sum: "$amount" } } },
-        ]).toArray()
-      : [];
-    const pend = ids.length ? await Entries.aggregate([{ $match: { eventId: { $in: ids }, status: "pending" } }, { $group: { _id: "$eventId", n: { $sum: 1 } } }]).toArray() : [];
-    const payload = visible.map((e) => {
-      const me = roleIn(e, req.user);
+    const [sums, pend] = ids.length
+      ? await Promise.all([
+          Entries.aggregate([
+            { $match: { eventId: { $in: ids }, status: "approved", ...LIVE } },
+            { $group: { _id: { e: "$eventId", k: "$kind", adv: { $cond: [{ $ifNull: ["$advanceId", false] }, true, false] } }, sum: { $sum: "$amount" } } },
+          ]).toArray(),
+          Entries.aggregate([{ $match: { eventId: { $in: ids }, status: "pending", ...LIVE } }, { $group: { _id: "$eventId", n: { $sum: 1 } } }]).toArray(),
+        ])
+      : [[], []];
+    res.send({ success: true, payload: listPayload(visible, req.user, sums, pend) });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** তালিকার প্রতিটি ইভেন্ট: মোট আয়, খরচ, হাতে নগদ (ডাটাবেজ বা ব্যাকআপ শিট, দুই উৎসেই একই হিসাব)। */
+const listPayload = (visible, user, sums, pend) => visible.map((e) => {
+      const me = roleIn(e, user);
       const mine = sums.filter((x) => String(x._id.e) === String(e._id));
       const get = (k, adv) => mine.filter((x) => x._id.k === k && (adv === undefined || x._id.adv === adv)).reduce((a, x) => a + x.sum, 0);
       const income = get("income");
-      const expense = get("expense");
-      const cash = (Number(e.openingBalance) || 0) + income + get("refund") - get("expense", false) - get("advance") - get("out");
+      const expense = get("expense") + get("credit");
+      const cash = (Number(e.openingBalance) || 0) + income + get("refund") - get("expense", false) - get("advance") - get("out") - get("settle");
       return {
         ...publicEvent(e, me),
         me,
@@ -402,11 +492,6 @@ const listEvents = async (req, res, next) => {
         pending: me.member ? pend.find((p) => String(p._id) === String(e._id))?.n || 0 : undefined,
       };
     });
-    res.send({ success: true, payload });
-  } catch (e) {
-    next(e);
-  }
-};
 
 /**
  * যুক্ত প্রণামীর তালিকা থেকে ধার্য (pledge) ও জমা (আয়ের এন্ট্রি) — শুধু পড়া হয়, এখানে বদলানো যায় না।
@@ -414,15 +499,27 @@ const listEvents = async (req, res, next) => {
  */
 const linkedPronami = async (event) => {
   if (!event.campaignId) return { pledges: [], entries: [], campaign: null };
-  const [campaign, people] = await Promise.all([
-    Campaigns.findOne({ _id: event.campaignId }, { projection: { name: 1, year: 1, status: 1 } }),
-    Cada.find({ campaignId: event.campaignId }, { projection: { name: 1, fixedTk: 1, paidTk: 1 } }).sort({ name: 1 }).toArray(),
+  // নাম ও তাদের জমা একবারেই ($lookup): ডাটাবেজে দুবার যাওয়ার দরকার নেই
+  const [campaign, rows] = await Promise.all([
+    Campaigns.findOne({ _id: event.campaignId }, { projection: { name: 1, year: 1, status: 1, published: 1, current: 1 } }),
+    Cada.aggregate([
+      { $match: { campaignId: event.campaignId } },
+      { $project: { name: 1, fixedTk: 1, paidTk: 1, group: 1, phone: 1, note: 1 } },
+      { $sort: { name: 1 } },
+      { $lookup: { from: CadaPayments.collectionName, localField: "_id", foreignField: "cadaId", as: "pays" } },
+    ]).toArray(),
   ]);
+  const pays = rows.flatMap((r) => r.pays || []);
+  const people = rows.map(({ pays: _p, ...r }) => r);
+  return mapLinked(event, campaign, people, pays);
+};
+
+/** প্রণামীর তালিকার নাম ও জমা থেকে তহবিলের ধার্য ও আয়ের এন্ট্রি (শুধু হিসাব, কোনো ডাটাবেজ পড়া নেই)। */
+const mapLinked = (event, campaign, people, pays) => {
   const byId = Object.fromEntries(people.map((p) => [String(p._id), p]));
-  const pays = people.length ? await CadaPayments.find({ cadaId: { $in: people.map((p) => p._id) } }).toArray() : [];
-  const pledges = people.map((p) => ({ _id: p._id, name: p.name, amount: Number(p.fixedTk) || 0, group: "", linked: true }));
+  const pledges = people.map((p) => ({ _id: p._id, name: p.name, amount: Number(p.fixedTk) || 0, group: p.group || "", phone: p.phone || "", note: p.note || "", linked: true }));
   const entries = pays
-    .filter((x) => Number(x.amount) > 0)
+    .filter((x) => Number(x.amount) !== 0)
     .map((x) => ({
       _id: x._id,
       eventId: event._id,
@@ -430,26 +527,64 @@ const linkedPronami = async (event) => {
       amount: Number(x.amount),
       date: ISO.test(x.date) ? x.date : new Date(x.createdAt || Date.now()).toISOString().slice(0, 10),
       party: byId[String(x.cadaId)]?.name || x.name || "",
-      note: x.note || "",
+      note: x.note || (Number(x.amount) < 0 ? "সংশোধন (বিয়োগ)" : ""),
       method: "cash",
       source: "chada",
-      sourceLabel: "প্রণামীর তালিকা",
+      sourceLabel: Number(x.amount) < 0 ? "প্রণামী সংশোধন" : "প্রণামীর তালিকা",
       pledgeId: x.cadaId,
-      holder: x.createdBy?.name || x.createdBy?.email || "",
+      holder: x.holder || x.createdBy?.name || x.createdBy?.email || "",
       status: "approved",
       linked: true,
       createdBy: { name: x.createdBy?.name || "" },
       createdAt: x.createdAt ? new Date(x.createdAt) : new Date(0),
       history: [],
     }));
-  return { pledges, entries, campaign: campaign && { _id: campaign._id, title: `${campaign.name} ${bnYear(campaign.year)}`, status: campaign.status } };
+  return { pledges, entries, campaign: campaign && { _id: campaign._id, title: `${campaign.name} ${bnYear(campaign.year)}`, status: campaign.status, published: campaign.published !== false, current: Boolean(campaign.current) } };
+};
+
+/** এই প্রণামীর তালিকা যে তহবিলে যুক্ত (মুছে ফেলা নয়)। */
+const fundForCampaign = (campaignId) => Events.findOne({ campaignId, deleted: { $ne: true }, purged: { $ne: true } });
+
+/** তহবিলে এখন কার হাতে কত টাকা (অনুমোদিত সব লেনদেন ও প্রণামীর জমা মিলিয়ে)। */
+const holderCash = async (event, name) => {
+  const [entries, items, pledges, linked] = await Promise.all([
+    Entries.find({ eventId: event._id, status: "approved", ...LIVE }).toArray(),
+    Items.find({ eventId: event._id, removed: { $ne: true } }).toArray(),
+    Pledges.find({ eventId: event._id, ...LIVE }).toArray(),
+    linkedPronami(event),
+  ]);
+  entries.push(...linked.entries);
+  const calc = computeTotals(event, entries, items, pledges.concat(linked.pledges));
+  const h = calc.holders.find((x) => x.name === (s(name, 120) || "নির্দিষ্ট নয়"));
+  return h ? h.balance : 0;
 };
 
 /** GET /funds/campaigns — ইভেন্টের সাথে যুক্ত করার জন্য প্রণামীর তালিকাগুলোর নাম। */
 const campaignOptions = async (req, res, next) => {
   try {
     const list = await Campaigns.find({}, { projection: { name: 1, year: 1, status: 1 } }).sort({ year: -1, createdAt: -1 }).limit(100).toArray();
-    res.send({ success: true, payload: list.map((c) => ({ _id: c._id, title: `${c.name} ${bnYear(c.year)}`, status: c.status })) });
+    // কোন তালিকা কোনো তহবিলে যুক্ত আছে: যুক্ত করা যায় শুধু খালি জায়গায়
+    const used = await Events.find({ campaignId: { $in: list.map((c) => c._id) }, purged: { $ne: true }, deleted: { $ne: true } }, { projection: { campaignId: 1, title: 1 } }).toArray();
+    const takenBy = new Map(used.map((e) => [String(e.campaignId), { _id: e._id, title: e.title }]));
+    res.send({ success: true, payload: list.map((c) => ({ _id: c._id, title: `${c.name} ${bnYear(c.year)}`, year: c.year, status: c.status, fund: takenBy.get(String(c._id)) || null })) });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/**
+ * GET /funds/campaigns/:cid/names — আগের একটি প্রণামীর তালিকার শুধু নাম ও ধার্য (জমা নয়), নতুন তালিকায় বসানোর জন্য।
+ * পড়ে শুধু; আগের তালিকায় কিছু লেখা হয় না। সুপার অ্যাডমিন বা কোনো তহবিলের টিম।
+ */
+const campaignNames = async (req, res, next) => {
+  try {
+    const { ACCESS } = require("../../lib/roles");
+    const allowed = ACCESS.cadaManagers.includes(req.user?.role) || (await catalogRole(req)).add;
+    if (!allowed) throw createHttpError(403, "এই কাজের অনুমতি আপনার নেই");
+    const cid = oid(req.params.cid);
+    if (!cid || !(await Campaigns.findOne({ _id: cid }, { projection: { _id: 1 } }))) throw createHttpError(404, "প্রণামীর তালিকাটি পাওয়া যায়নি");
+    const list = await Cada.find({ campaignId: cid }, { projection: { name: 1, fixedTk: 1 } }).sort({ name: 1 }).limit(2000).toArray();
+    res.send({ success: true, payload: list.map((c) => ({ name: c.name, amount: Number(String(c.fixedTk ?? 0).replace(/[০-৯]/g, (d) => "০১২৩৪৫৬৭৮৯".indexOf(d)).replace(/[^\d.]/g, "")) || 0 })) });
   } catch (e) {
     next(e);
   }
@@ -459,17 +594,26 @@ const campaignOptions = async (req, res, next) => {
 const overview = async (req, res, next) => {
   try {
     const { event: raw, me } = await needView(req);
-    const event = await freshTeam(raw);
-    const [entries, items, pledges] = await Promise.all([
-      Entries.find({ eventId: event._id, status: "approved" }).toArray(),
-      Items.find({ eventId: event._id, removed: { $ne: true } }).sort({ order: 1, createdAt: 1 }).toArray(),
-      Pledges.find({ eventId: event._id }).sort({ name: 1 }).toArray(),
+    // সব পড়া একসাথে (একটির পর একটি নয়), তাই উত্তর আসে দ্রুত
+    const [event, entries, items, pledges, linked, pending] = await Promise.all([
+      freshTeam(raw),
+      Entries.find({ eventId: raw._id, status: "approved", ...LIVE }).toArray(),
+      Items.find({ eventId: raw._id, removed: { $ne: true } }).sort({ order: 1, createdAt: 1 }).toArray(),
+      Pledges.find({ eventId: raw._id, ...LIVE }).sort({ name: 1 }).toArray(),
+      linkedPronami(raw),
+      me.member ? Entries.countDocuments({ eventId: raw._id, status: "pending", ...LIVE }) : 0,
     ]);
-    const linked = await linkedPronami(event);
+    res.send({ success: true, payload: buildOverview(event, me, entries, items, pledges, linked, pending) });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** ইভেন্টের পুরো ড্যাশবোর্ড (ডাটাবেজ বা ব্যাকআপ শিট থেকে পড়া তথ্য দিয়ে, একই হিসাব)। */
+const buildOverview = (event, me, entries, items, pledges, linked, pending) => {
     entries.push(...linked.entries);
     event.campaign = linked.campaign;
     const calc = computeTotals(event, entries, items, pledges.concat(linked.pledges));
-    const pending = me.member ? await Entries.countDocuments({ eventId: event._id, status: "pending" }) : 0;
     const recent = entries
       .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt)
       .slice(0, 30)
@@ -478,7 +622,118 @@ const overview = async (req, res, next) => {
     calc.items = calc.items.map(strip);
     // বাইরের মানুষের জন্য ফোন নম্বর লুকানো
     calc.pledges = calc.pledges.map(({ phone, ...p }) => ({ ...strip(p), ...(me.member ? { phone } : {}) }));
-    res.send({ success: true, payload: { event: publicEvent(event, me), me, ...calc, pending, recent, sources: SOURCES, at: new Date() } });
+    // ক্যাশ মেলানোর রেকর্ড শুধু টিম দেখে
+    const checks = me.member ? (Array.isArray(event.cashChecks) ? event.cashChecks : []).slice(-60).reverse() : undefined;
+    return { event: publicEvent(event, me), me, ...calc, cashChecks: checks, pending, recent, sources: SOURCES, at: new Date() };
+};
+
+// ---------- একজনের হাতের টাকার বিবরণী ও ক্যাশ মেলানো ----------
+/** বিবরণীর এক লাইনের নাম (ছবি/PDF-এ যেমন দেখাবে)। */
+const lineTitle = (e, name) => {
+  switch (e.kind) {
+    case "income": return e.party || e.sourceLabel || SOURCES[e.source] || "আয়";
+    case "refund": return `${e.party || ""} অগ্রিম ফেরত`.trim();
+    case "expense": return [e.category || "খরচ", e.party].filter(Boolean).join(" · ");
+    case "advance": return `${e.party}-কে অগ্রিম`;
+    case "out": return `${e.party}-এ পাঠানো`;
+    case "credit": return `বাকিতে আনা: ${[e.category, e.party].filter(Boolean).join(" · ")}`;
+    case "settle": return `${e.party}-এর বাকি শোধ`;
+    case "handover": return e.holder === name ? `${e.toHolder}-কে দিলেন` : `${e.holder}-এর কাছ থেকে পেলেন`;
+    default: return e.kind;
+  }
+};
+/**
+ * একজনের (ম্যানেজার, সহকারী বা অন্য কেউ) হাতে কোন টাকা এলো, কোথায় গেল, প্রতিটি লাইনের পর হাতে কত।
+ * entries = অনুমোদিত সব লেনদেন (প্রণামীর জমাসহ)। হিসাব computeTotals-এর "কার হাতে কত"-র সাথে হুবহু মেলে।
+ */
+const buildStatement = (event, entries, rawName) => {
+  const name = s(rawName, 120);
+  const rows = [];
+  let bal = 0;
+  const add = (r) => {
+    bal = Math.round((bal + r.in - r.out) * 100) / 100;
+    rows.push({ ...r, balance: bal });
+  };
+  if (Number(event.openingBalance) && (s(event.openingHolder, 120) || "নির্দিষ্ট নয়") === name) add({ date: event.startDate || "", kind: "opening", title: "শুরুর জমা", in: Number(event.openingBalance), out: 0 });
+  // তারিখ, তারপর আইডি (আইডিতে লেখার সময় ও ক্রম থাকে; শিটে সময় শুধু সেকেন্ড পর্যন্ত, তাই ক্রম দুই উৎসেই এক রাখতে আইডি)
+  const sorted = entries.slice().sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a._id).localeCompare(String(b._id)));
+  const sum = { received: 0, spent: 0, given: 0, taken: 0, credit: 0 };
+  for (const e of sorted) {
+    const a = Number(e.amount) || 0;
+    const holder = e.holder || "নির্দিষ্ট নয়";
+    const base = { _id: e._id, date: e.date, at: e.createdAt || null, kind: e.kind, title: lineTitle(e, name), note: e.note || "", linked: Boolean(e.linked) };
+    if (e.kind === "handover") {
+      if (holder === name) { sum.given += a; add({ ...base, in: 0, out: a }); }
+      else if (e.toHolder === name) { sum.taken += a; add({ ...base, in: a, out: 0 }); }
+      continue;
+    }
+    if (holder !== name) continue;
+    if (e.kind === "income" || e.kind === "refund") { sum.received += a; add({ ...base, in: a, out: 0 }); }
+    else if (e.kind === "credit") { sum.credit += a; add({ ...base, in: 0, out: 0, info: `বাকি ${a}`, amount: a }); }
+    else if (e.kind === "expense" && e.advanceId) add({ ...base, in: 0, out: 0, info: "অগ্রিমের টাকা থেকে", amount: a });
+    else { sum.spent += a; add({ ...base, in: 0, out: a }); }
+  }
+  const checks = (Array.isArray(event.cashChecks) ? event.cashChecks : []).filter((c) => c.holder === name).slice(-20).reverse();
+  return {
+    event: { _id: event._id, title: event.title, place: event.place || "", startDate: event.startDate || "", endDate: event.endDate || "" },
+    holder: name,
+    rows,
+    summary: { ...sum, balance: bal, count: rows.length },
+    checks,
+    at: new Date(),
+  };
+};
+/** বিবরণী কে দেখবেন: ম্যানেজার সবারটা, সহকারী শুধু নিজেরটা। */
+const statementAccess = (me, user, name) => {
+  if (!user) throw createHttpError(401, "লগইন করা প্রয়োজন");
+  if (!me.member) throw createHttpError(403, "শুধু এই তহবিলের টিম হিসাবের বিবরণী দেখতে পারেন");
+  if (!s(name, 120)) throw createHttpError(400, "কার বিবরণী, নাম দিন");
+  if (!me.manager && s(name, 120) !== (user.name || user.email || "")) throw createHttpError(403, "সহকারী শুধু নিজের হাতের টাকার বিবরণী দেখতে পারেন");
+};
+
+/** অনুমোদিত সব লেনদেন, যুক্ত প্রণামীর জমাসহ। */
+const approvedWithLinked = async (event) => {
+  const [entries, linked] = await Promise.all([Entries.find({ eventId: event._id, status: "approved", ...LIVE }).toArray(), linkedPronami(event)]);
+  return entries.concat(linked.entries);
+};
+
+/** GET /funds/:id/statement?holder=নাম */
+const statement = async (req, res, next) => {
+  try {
+    const { event, me } = await needView(req);
+    statementAccess(me, req.user, req.query.holder);
+    res.send({ success: true, payload: buildStatement(event, await approvedWithLinked(event), req.query.holder) });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/**
+ * POST /funds/:id/cash-checks { holder, counted, note } — ম্যানেজার যেকোনো সময় একজনের হাতের নগদ গুনে মেলান।
+ * হিসাবের সাথে না মিললে পার্থক্য লেখা থাকে; টাকার হিসাব নিজে থেকে বদলায় না (দরকার হলে আলাদা লেনদেন লিখবেন)।
+ */
+const cashCheck = async (req, res, next) => {
+  try {
+    const { event } = await needManager(req);
+    const holder = s(req.body?.holder, 120);
+    if (!holder) throw createHttpError(400, "কার হাতের টাকা মেলানো হলো, নাম দিন");
+    const counted = money(req.body?.counted);
+    if (Number.isNaN(counted)) throw createHttpError(400, "গুনে কত টাকা পাওয়া গেল, সঠিক অঙ্ক লিখুন");
+    const st = buildStatement(event, await approvedWithLinked(event), holder);
+    const expected = st.summary.balance;
+    const check = {
+      _id: new ObjectId(),
+      holder,
+      expected,
+      counted,
+      diff: Math.round((counted - expected) * 100) / 100,
+      note: s(req.body?.note, 500),
+      by: who(req),
+      at: new Date(),
+    };
+    const note = check.diff === 0 ? `${holder}: হিসাব মিলেছে (${counted})` : `${holder}: হিসাবে ${expected}, গুনে ${counted} (পার্থক্য ${check.diff})`;
+    await Events.updateOne({ _id: event._id }, { $push: { cashChecks: { $each: [check], $slice: -120 }, history: trace(req, "cash-check", [], note) } });
+    res.status(201).send({ success: true, payload: check });
   } catch (e) {
     next(e);
   }
@@ -509,6 +764,7 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
     qtyUnit: "",
     holder: s(b.holder, 120),
     toHolder: "",
+    via: "",
   };
   if (b.qtyNum !== undefined && b.qtyNum !== "" && b.qtyNum !== null) {
     const q = money(b.qtyNum);
@@ -526,17 +782,22 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
     e.sourceLabel = s(b.sourceLabel, 80);
     if (b.pledgeId) {
       e.pledgeId = oid(b.pledgeId);
-      const p = e.pledgeId && (await Pledges.findOne({ _id: e.pledgeId, eventId: event._id }));
+      const p = e.pledgeId && (await Pledges.findOne({ _id: e.pledgeId, eventId: event._id, ...LIVE }));
       if (!p) {
         const linked = event.campaignId && (await Cada.findOne({ _id: e.pledgeId, campaignId: event.campaignId }));
-        if (linked) throw createHttpError(400, "এই নামের চাঁদা প্রণামীর তালিকায় জমা করুন; এখানে নিজে থেকে চলে আসবে");
+        if (linked) throw createHttpError(400, "প্রণামীর জমা “চাঁদা” পাতায় নামের পাশের “জমা” দিয়ে লিখুন; সব জায়গায় নিজে থেকে হালনাগাদ হবে");
         throw createHttpError(400, "ধার্য চাঁদার তালিকায় নামটি পাওয়া যায়নি");
       }
       e.source = "chada";
       if (!e.party) e.party = p.name;
     }
   }
-  if (kind === "expense" || kind === "advance") {
+  if (kind === "credit" || kind === "settle") {
+    e.party = e.party.replace(/\s+/g, " ");
+    if (!e.party) throw createHttpError(400, kind === "credit" ? "কোন দোকান থেকে বাকিতে আনা হলো, দোকানের নাম লিখুন" : "কোন দোকানের বাকি শোধ হলো, দোকান বাছুন");
+  }
+  if (kind === "credit") e.via = s(b.via, 120);
+  if (kind === "expense" || kind === "advance" || kind === "credit") {
     if (b.itemId) {
       e.itemId = oid(b.itemId);
       const it = e.itemId && (await Items.findOne({ _id: e.itemId, eventId: event._id, removed: { $ne: true } }));
@@ -556,11 +817,31 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
   if (!e.holder && req) e.holder = who(req).name;
   if ((kind === "expense" || kind === "refund") && b.advanceId) {
     e.advanceId = oid(b.advanceId);
-    const a = e.advanceId && (await Entries.findOne({ _id: e.advanceId, eventId: event._id, kind: "advance", status: { $ne: "rejected" } }));
+    const a = e.advanceId && (await Entries.findOne({ _id: e.advanceId, eventId: event._id, kind: "advance", status: { $ne: "rejected" }, ...LIVE }));
     if (!a) throw createHttpError(400, "অগ্রিমটি পাওয়া যায়নি");
     if (kind === "refund" && !e.party) e.party = a.party;
   }
   if (kind === "refund" && !e.advanceId) throw createHttpError(400, "কোন অগ্রিমের ফেরত, তা বাছুন");
+  if (kind === "settle") {
+    // যত বাকি, তার বেশি শোধ নয় (অপেক্ষমাণ শোধও ধরা হয়, যাতে একই বাকি দুবার শোধ না হয়)
+    const key = shopKey(e.party);
+    const self = oid(String(b._id || ""));
+    const rows = await Entries.find({ eventId: event._id, kind: { $in: ["credit", "settle"] }, status: { $ne: "rejected" }, ...LIVE }, { projection: { kind: 1, party: 1, amount: 1, status: 1 } }).toArray();
+    let due = 0;
+    let found = false;
+    for (const r of rows) {
+      if (shopKey(r.party) !== key || (self && String(r._id) === String(self))) continue;
+      if (r.kind === "credit" && r.status === "approved") {
+        due += Number(r.amount) || 0;
+        found = true;
+      } else if (r.kind === "settle") due -= Number(r.amount) || 0;
+    }
+    due = Math.round(due * 100) / 100;
+    if (!found) throw createHttpError(400, `“${e.party}” দোকানে অনুমোদিত কোনো বাকি নেই`);
+    if (e.amount > due + 0.001) throw createHttpError(400, due > 0 ? `“${e.party}” দোকানে বাকি ${due} টাকা; এর বেশি শোধ লেখা যায় না` : `“${e.party}” দোকানের সব বাকি শোধ হয়ে গেছে (বা শোধ অনুমোদনের অপেক্ষায়)`);
+    const first = rows.find((r) => r.kind === "credit" && shopKey(r.party) === key);
+    if (first) e.party = first.party.replace(/\s+/g, " ").trim();
+  }
   if ((kind === "advance" || kind === "out") && !e.party) throw createHttpError(400, kind === "advance" ? "কাকে অগ্রিম দেওয়া হলো, নাম লিখুন" : "কোথায় পাঠানো হলো, লিখুন");
   return e;
 };
@@ -568,7 +849,7 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
 const listEntries = async (req, res, next) => {
   try {
     const { event, me } = await needView(req);
-    const f = { eventId: event._id };
+    const f = { eventId: event._id, ...LIVE };
     const st = s(req.query.status, 20);
     if (!me.member) f.status = "approved";
     else if (["pending", "approved", "rejected"].includes(st)) f.status = st;
@@ -593,10 +874,10 @@ const listEntries = async (req, res, next) => {
     let total;
     if (mergeLinked) {
       const rx = q ? new RegExp(escRx(q), "i") : null;
-      const extra = (await linkedPronami(event)).entries.filter(
+      const [linked, own] = await Promise.all([linkedPronami(event), Entries.find(f).sort({ date: -1, createdAt: -1 }).limit(5000).toArray()]);
+      const extra = linked.entries.filter(
         (x) => (!f.pledgeId || String(x.pledgeId) === String(f.pledgeId)) && (!hq || x.holder === hq) && (!rx || rx.test(x.party) || rx.test(x.holder) || rx.test(x.note)),
       );
-      const own = await Entries.find(f).sort({ date: -1, createdAt: -1 }).limit(5000).toArray();
       const all = own.concat(extra).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
       total = all.length;
       items = all.slice((page - 1) * limit, page * limit);
@@ -640,7 +921,7 @@ const createEntry = async (req, res, next) => {
 const loadEntry = async (req, event) => {
   const id = oid(req.params.eid);
   if (!id) throw createHttpError(400, "অবৈধ আইডি");
-  const entry = await Entries.findOne({ _id: id, eventId: event._id });
+  const entry = await Entries.findOne({ _id: id, eventId: event._id, ...LIVE });
   if (!entry) throw createHttpError(404, "এন্ট্রিটি পাওয়া যায়নি");
   return entry;
 };
@@ -680,7 +961,7 @@ const review = async (req, res, next) => {
       ? { status: "approved", approvedBy: who(req), approvedAt: new Date(), rejectReason: "" }
       : { status: "rejected", approvedBy: who(req), approvedAt: new Date(), rejectReason: s(req.body?.reason, 300) };
     if (!approve && !set.rejectReason) throw createHttpError(400, "বাতিলের কারণ লিখুন");
-    const targets = await Entries.find({ eventId: event._id, _id: { $in: ids }, status: { $ne: set.status } }, { projection: { status: 1 } }).toArray();
+    const targets = await Entries.find({ eventId: event._id, _id: { $in: ids }, status: { $ne: set.status }, ...LIVE }, { projection: { status: 1 } }).toArray();
     if (targets.length) {
       await Entries.bulkWrite(
         targets.map((t) => ({
@@ -737,13 +1018,17 @@ const createItem = async (req, res, next) => {
     const skipped = [];
     list.forEach((b, i) => {
       const it = readItem({ order: Date.now() + i, ...b });
+      // একক না দিলে নাম দেখে স্বাভাবিক একক (ডাব নারকেল → টি, ময়দা → কেজি)
+      if (b.unit === undefined && !it.unit) it.unit = guessUnit(it.name);
       const dup = have.find((x) => sameName(x.name, it.name)) || docs.find((x) => sameName(x.name, it.name));
       if (dup) return skipped.push({ name: it.name, group: dup.group || GENERAL });
       docs.push({ eventId: event._id, ...it, createdBy: who(req), createdAt: new Date(), history: [trace(req, "create")] });
     });
     if (single && skipped.length) throw createHttpError(409, `"${skipped[0].name}" ফর্দে আগে থেকেই আছে (${skipped[0].group})`);
     if (docs.length) await Items.insertMany(docs);
-    if (req.body?.saveToCatalog && docs.length) {
+    // নতুন নাম নিজে থেকে সাজেশনে যোগ হয় (পরের বার টাইপ করতে হবে না); আলাদা করে তালিকা সামলাতে হয় না
+    if (docs.length && req.body?.saveToCatalog !== false) {
+      await ensureSeed();
       await addToCatalog(req, docs.map((d) => ({ list: s(req.body.list, 80) || DEFAULT_LIST, group: d.group, name: d.name, unit: d.unit, qty: d.qty, price: d.qty && d.unitPrice ? d.unitPrice * d.qty : d.budget })), { quiet: true });
     }
     res.status(201).send({ success: true, payload: docs, skipped });
@@ -781,8 +1066,8 @@ const removeItem = async (req, res, next) => {
     const { event, me } = await needMember(req);
     const old = await loadItem(req, event);
     if (!me.manager && old.createdBy?.email !== req.user.email.toLowerCase()) throw createHttpError(403, "অন্যের যোগ করা খাত শুধু ম্যানেজার সরাতে পারেন");
-    const used = await Entries.countDocuments({ itemId: old._id, status: { $ne: "rejected" } });
-    if (used) throw createHttpError(409, `এই খাতে ${bnYear(used)}টি লেনদেন লেখা আছে, তাই সরানো যায় না`);
+    const used = await Entries.countDocuments({ itemId: old._id, status: { $ne: "rejected" }, ...LIVE });
+    if (used && !isAdmin(req)) throw createHttpError(409, `এই খাতে ${bnYear(used)}টি লেনদেন লেখা আছে, তাই সরানো যায় না`);
     await Items.updateOne({ _id: old._id }, { $set: { removed: true, removedAt: new Date(), removedBy: who(req) }, $push: { history: trace(req, "remove") } });
     res.send({ success: true, payload: { _id: old._id } });
   } catch (e) {
@@ -815,7 +1100,7 @@ const ensureSeed = async () => {
   if (seeded) return;
   if (!(await Catalog.estimatedDocumentCount())) {
     const now = new Date();
-    await Catalog.insertMany(seed.rows.map(([group, name, qty, unit, price], order) => ({ list: seed.list, group, name, qty, unit, price, order, createdBy: { name: "২০২৪-এর হিসাব থেকে", email: "" }, createdAt: now })));
+    await Catalog.insertMany(seed.rows.map(([group, name, qty, unit, price], order) => ({ list: seed.list, group, name, qty, unit: unit || guessUnit(name), price, order, createdBy: { name: "শুরুর সাজেশন", email: "" }, createdAt: now })));
   }
   seeded = true;
 };
@@ -858,7 +1143,9 @@ const catalog = async (req, res, next) => {
     await ensureSeed();
     const [items, can] = await Promise.all([Catalog.find({}, { projection: { createdBy: 0, history: 0 } }).sort({ list: 1, order: 1 }).limit(5000).toArray(), catalogRole(req)]);
     const lists = [...new Set(items.map((i) => i.list))].sort((a, b) => (a === DEFAULT_LIST ? -1 : b === DEFAULT_LIST ? 1 : a.localeCompare(b)));
-    res.send({ success: true, payload: { lists, items, can, note: seed.note } });
+    // একক ফাঁকা থাকলে নাম দেখে স্বাভাবিক একক; নিয়মগুলো ফ্রন্টেন্ডেও যায় (নতুন লেখা নামের জন্য)
+    const rows = items.map((i) => (i.unit ? i : { ...i, unit: guessUnit(i.name) }));
+    res.send({ success: true, payload: { lists, items: rows, can, note: seed.note, unitRules: UNIT_RULES } });
   } catch (e) {
     next(e);
   }
@@ -957,6 +1244,11 @@ const createPledge = async (req, res, next) => {
   try {
     const { event } = await needMember(req);
     const list = Array.isArray(req.body?.pledges) ? req.body.pledges.slice(0, 1000) : [req.body || {}];
+    // প্রণামীর তালিকা যুক্ত থাকলে নামগুলো সেখানেই যায়: প্রণামী পাতা, তহবিল, সবখানে একই তালিকা
+    if (event.campaignId) {
+      const r = await addToPronami(req, event.campaignId, list.map(readPledge));
+      return res.status(201).send({ success: true, payload: r.docs, skipped: r.skipped });
+    }
     const docs = list.map((b) => ({ eventId: event._id, ...readPledge(b), createdBy: who(req), createdAt: new Date(), history: [trace(req, "create")] }));
     await Pledges.insertMany(docs);
     res.status(201).send({ success: true, payload: docs });
@@ -968,7 +1260,8 @@ const updatePledge = async (req, res, next) => {
   try {
     const { event } = await needMember(req);
     const id = oid(req.params.pid);
-    const old = id && (await Pledges.findOne({ _id: id, eventId: event._id }));
+    if (event.campaignId && id && (await Cada.findOne({ _id: id, campaignId: event.campaignId }, { projection: { _id: 1 } }))) return res.send({ success: true, payload: await editPronami(req, event, id) });
+    const old = id && (await Pledges.findOne({ _id: id, eventId: event._id, ...LIVE }));
     if (!old) throw createHttpError(404, "নামটি পাওয়া যায়নি");
     const set = readPledge({ ...old, ...req.body });
     const changes = diff(old, set);
@@ -979,11 +1272,389 @@ const updatePledge = async (req, res, next) => {
     next(e);
   }
 };
+// ---------- প্রণামী: তহবিল ও প্রণামীর পাতা একই তালিকা ----------
+/**
+ * তহবিলের সাথে প্রণামীর তালিকা যুক্ত থাকলে ধার্য, জমা, সংশোধন সব প্রণামীর তালিকায় (cadas / cadaPayments) লেখা হয়।
+ * ফলে ম্যানেজার এক জায়গায় লিখলেই তহবিলের আয়, চাঁদার তালিকা আর প্রণামীর পাতা নিজে থেকে মিলে যায়।
+ */
+const Pronami = require("../../Controller/Cada/campaigns");
+const ledger = require("../../Controller/Cada/cadaLedger");
+const nameRx = (n) => new RegExp(`^${escRx(n)}$`, "i");
+
+const addToPronami = async (req, campaignId, rows) => {
+  await Pronami.assertOpen(campaignId);
+  const have = await Cada.find({ campaignId }, { projection: { name: 1 } }).toArray();
+  const docs = [];
+  const skipped = [];
+  const now = new Date();
+  for (const r of rows) {
+    if (have.some((x) => sameName(x.name, r.name)) || docs.some((x) => sameName(x.name, r.name))) {
+      skipped.push({ name: r.name });
+      continue;
+    }
+    docs.push({ campaignId, name: r.name, fixedTk: r.amount || 0, paidTk: 0, group: r.group || "", phone: r.phone || "", note: r.note || "", createdAt: now, createdBy: req.user.email });
+  }
+  if (docs.length) await Cada.insertMany(docs);
+  return { docs, skipped };
+};
+
+const editPronami = async (req, event, id) => {
+  await Pronami.assertOpen(event.campaignId);
+  const old = await Cada.findOne({ _id: id, campaignId: event.campaignId });
+  const b = req.body || {};
+  const set = readPledge({ name: old.name, amount: old.fixedTk, group: old.group, phone: old.phone, note: old.note, ...b });
+  if (!sameName(set.name, old.name) && (await Cada.findOne({ campaignId: event.campaignId, _id: { $ne: id }, name: nameRx(set.name) }))) throw createHttpError(409, `${set.name} নামটি তালিকায় আগেই আছে`);
+  await Cada.updateOne({ _id: id }, { $set: { name: set.name, fixedTk: set.amount, group: set.group, phone: set.phone, note: set.note, updatedAt: new Date(), updatedBy: req.user.email } });
+  return { _id: id, ...set };
+};
+
+/**
+ * POST /funds/:id/pledges/:pid/pay { amount, minus, note, date } — প্রণামী জমা (একজন বারবার দিতে পারেন)।
+ * minus: true হলে ভুল জমা সংশোধন (বিয়োগ), শুধু ম্যানেজার; জমা কখনো শূন্যের নিচে যায় না।
+ */
+const payPledge = async (req, res, next) => {
+  try {
+    const { event, me } = await needMember(req);
+    if (!event.campaignId) throw createHttpError(400, "এই তহবিলে প্রণামীর তালিকা যুক্ত নেই; “জমা” দিয়ে আয়ের এন্ট্রি লিখুন");
+    const id = oid(req.params.pid);
+    const cada = id && (await Cada.findOne({ _id: id, campaignId: event.campaignId }));
+    if (!cada) throw createHttpError(404, "নামটি পাওয়া যায়নি");
+    await Pronami.assertOpen(event.campaignId);
+    const amount = money(req.body?.amount);
+    if (!(amount > 0)) throw createHttpError(400, "টাকার পরিমাণ সঠিক নয়");
+    const minus = req.body?.minus === true;
+    if (minus && !me.manager) throw createHttpError(403, "জমা থেকে বিয়োগ (সংশোধন) শুধু ম্যানেজার করতে পারেন");
+    const note = s(req.body?.note, 300) || (minus ? "সংশোধন (বিয়োগ)" : "");
+    // টাকা কার হাতে: সহকারী নিজের হাতে নেন; ম্যানেজার যে কারো নাম দিতে পারেন
+    const holder = (me.manager && s(req.body?.holder, 120)) || who(req).name;
+    const snap = await ledger.holderSnapshot(event.campaignId, holder, minus ? -amount : amount, event);
+    const p = await ledger.recordPayment({
+      cadaId: id,
+      amount: minus ? -amount : amount,
+      note,
+      date: ISO.test(req.body?.date) ? req.body.date : today(),
+      addToIncome: false,
+      category: "village",
+      user: { email: req.user.email, name: req.user.name || req.user.email },
+      extra: snap,
+    });
+    if (!minus) ledger.notify(p.name, p.amount);
+    res.status(201).send({ success: true, payload: p });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** GET /funds/:id/pledges/:pid/receipt?pay=ID — জমার রশিদ (টিম)। */
+const pledgeReceipt = async (req, res, next) => {
+  try {
+    const { event } = await needMember(req);
+    const id = oid(req.params.pid);
+    if (!event.campaignId || !id || !(await Cada.findOne({ _id: id, campaignId: event.campaignId }, { projection: { _id: 1 } }))) throw createHttpError(404, "নামটি পাওয়া যায়নি");
+    const r = await ledger.buildReceipt(id, oid(String(req.query.pay || "")));
+    res.send({ success: true, payload: { ...r, event: event.title, place: event.place || r.place } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** PATCH /funds/:id/pledges/:pid/payments/:payId { holder } — জমা কার হাতে, তা বদল (ম্যানেজার)। */
+const pledgePayHolder = async (req, res, next) => {
+  try {
+    const { event } = await needManager(req);
+    const id = oid(req.params.pid);
+    const payId = oid(req.params.payId);
+    if (!event.campaignId || !id || !payId || !(await Cada.findOne({ _id: id, campaignId: event.campaignId }, { projection: { _id: 1 } }))) throw createHttpError(404, "জমাটি পাওয়া যায়নি");
+    const p = await ledger.changeHolder({ cadaId: id, payId, holder: req.body?.holder, user: { email: req.user.email, name: req.user.name || req.user.email } });
+    res.send({ success: true, payload: { _id: p._id, holder: p.holder } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** তহবিলের নাম থেকে প্রণামীর তালিকার নাম ও সাল ("দুর্গাপূজা ২০২৭" → "দুর্গাপূজা", 2027)। */
+const splitTitle = (event) => {
+  const en = String(event.title || "").replace(/[০-৯]/g, (d) => "০১২৩৪৫৬৭৮৯".indexOf(d));
+  const m = en.match(/(20\d\d)\s*$/);
+  const year = m ? Number(m[1]) : Number(String(event.startDate || "").slice(0, 4)) || Number(today().slice(0, 4));
+  const name = (m ? String(event.title).slice(0, String(event.title).length - m[0].length) : String(event.title)).trim();
+  return { name: name || "পূজা", year };
+};
+
+/**
+ * POST /funds/:id/pronami — এই তহবিলের প্রণামীর তালিকা খোলা বা যুক্ত করা (ম্যানেজার)।
+ *   { campaignId }                       একই বছরের, কোনো তহবিলে যুক্ত নয় এমন তালিকা যুক্ত করা (অন্য বছরের তালিকা কখনো নয়)
+ *   { names: [...], copyFrom, copyAmounts } নতুন তালিকা: গ্রামবাসীর নাম বা আগের তালিকার নাম দিয়ে শুরু
+ * তহবিলে আগে থেকে লেখা ধার্য নামগুলো (জমা না থাকলে) নতুন তালিকায় চলে যায়, যাতে দুই জায়গায় আলাদা তালিকা না থাকে।
+ * প্রণামী পাতায় সবার জন্য দেখানো ঠিক করেন শুধু সুপার অ্যাডমিন (PATCH)।
+ */
+const linkPronami = async (req, res, next) => {
+  try {
+    const { event } = await needManager(req);
+    if (event.campaignId) throw createHttpError(409, "এই তহবিলে আগেই প্রণামীর তালিকা যুক্ত আছে");
+    const own = await Pledges.find({ eventId: event._id, ...LIVE }).toArray();
+    const paidOwn = own.length ? await Entries.countDocuments({ eventId: event._id, pledgeId: { $in: own.map((p) => p._id) }, status: { $ne: "rejected" }, ...LIVE }) : 0;
+    if (paidOwn) throw createHttpError(409, "এই তহবিলের চাঁদার তালিকায় জমা লেখা আছে, তাই প্রণামীর তালিকা যুক্ত করা যাবে না; আগের মতোই এখানে চলবে");
+    const b = req.body || {};
+    let campaign;
+    if (b.campaignId) {
+      campaign = oid(String(b.campaignId)) && (await Campaigns.findOne({ _id: oid(String(b.campaignId)) }));
+      if (!campaign) throw createHttpError(404, "প্রণামীর তালিকাটি পাওয়া যায়নি");
+      // আগের বছরের তালিকা কখনো যুক্ত হয় না: এখানে লিখলে সেই বছরের হিসাব বদলে যেত। আগের নাম লাগলে copyFrom দিন।
+      const year = splitTitle(event).year;
+      if (Number(campaign.year) !== year) throw createHttpError(409, `“${Pronami.titleOf(campaign)}” অন্য বছরের তালিকা; যুক্ত করা যাবে না। নতুন তালিকা খুলে সেখান থেকে নাম ও ধার্য আনুন (জমা শূন্য থেকে শুরু হবে)`);
+      if (campaign.status === "closed") throw createHttpError(409, "বন্ধ তালিকা যুক্ত করা যাবে না");
+      const taken = await Events.findOne({ campaignId: campaign._id, _id: { $ne: event._id }, purged: { $ne: true }, deleted: { $ne: true } }, { projection: { title: 1 } });
+      if (taken) throw createHttpError(409, `এই তালিকা “${taken.title}” তহবিলে যুক্ত আছে`);
+    } else {
+      await Pronami.ensureCampaigns();
+      const fields = Pronami.readFields({ ...splitTitle(event), ...(b.name ? { name: b.name } : {}), ...(b.year ? { year: b.year } : {}) });
+      const dup = await Campaigns.findOne({ name: nameRx(fields.name), year: fields.year });
+      if (dup) {
+        const taken = await Events.findOne({ campaignId: dup._id, purged: { $ne: true }, deleted: { $ne: true } }, { projection: { title: 1 } });
+        if (taken) throw createHttpError(409, `“${Pronami.titleOf(dup)}” তালিকাটি “${taken.title}” তহবিলে যুক্ত আছে; অন্য নাম বা সাল দিন`);
+        campaign = dup; // একই নাম ও সালের খালি/আলাদা তালিকা থাকলে সেটিই যুক্ত হয়
+      } else {
+        const admin = isAdmin(req);
+        const doc = { note: "", status: "active", ...fields, published: admin && b.published !== false, current: false, createdAt: new Date(), createdBy: req.user.email, fundId: event._id };
+        const r = await Campaigns.insertOne(doc);
+        campaign = { _id: r.insertedId, ...doc };
+        if (admin && b.current) {
+          await Campaigns.updateMany({ _id: { $ne: campaign._id } }, { $set: { current: false } });
+          await Campaigns.updateOne({ _id: campaign._id }, { $set: { current: true } });
+        }
+      }
+      // শুরুর নাম: তহবিলের নিজের ধার্য তালিকা, তারপর আগের তালিকা বা গ্রামবাসীর নাম
+      const rows = own.map((p) => ({ name: p.name, amount: Number(p.amount) || 0, group: p.group, phone: p.phone, note: p.note }));
+      if (b.copyFrom && oid(String(b.copyFrom))) {
+        const prev = await Cada.find({ campaignId: oid(String(b.copyFrom)) }, { projection: { name: 1, fixedTk: 1, group: 1, phone: 1 } }).sort({ name: 1 }).limit(2000).toArray();
+        rows.push(...prev.map((p) => ({ name: p.name, amount: b.copyAmounts ? Number(p.fixedTk) || 0 : 0, group: p.group || "", phone: p.phone || "" })));
+      }
+      for (const n of (Array.isArray(b.names) ? b.names : []).slice(0, 2000)) {
+        const name = s(typeof n === "string" ? n : n?.name, 120);
+        if (name) rows.push({ name, amount: money(typeof n === "object" ? n?.amount || 0 : 0) || 0 });
+      }
+      await addToPronami(req, campaign._id, rows);
+    }
+    if (own.length) await Pledges.updateMany({ _id: { $in: own.map((p) => p._id) } }, { $set: { ...gone(req), movedTo: campaign._id }, $push: { history: trace(req, "update", [], "প্রণামীর তালিকায় সরানো হয়েছে") } });
+    await Events.updateOne({ _id: event._id }, { $set: { campaignId: campaign._id, updatedAt: new Date(), updatedBy: who(req) }, $push: { history: trace(req, "update", [{ field: "campaignId", label: LABELS.campaignId, from: "", to: Pronami.titleOf(campaign) }]) } });
+    res.status(201).send({ success: true, payload: { _id: campaign._id, title: Pronami.titleOf(campaign) } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** PATCH /funds/:id/pronami { published, current } — প্রণামী পাতায় এই তহবিলের তালিকা দেখানো (শুধু সুপার অ্যাডমিন)। */
+const pronamiShow = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    if (!event.campaignId) throw createHttpError(400, "আগে প্রণামীর তালিকা খুলুন");
+    const set = {};
+    if (req.body?.published !== undefined) set.published = Boolean(req.body.published);
+    if (Object.keys(set).length) await Campaigns.updateOne({ _id: event.campaignId }, { $set: { ...set, updatedAt: new Date(), updatedBy: req.user.email } });
+    if (req.body?.current === true) {
+      await Campaigns.updateMany({ _id: { $ne: event.campaignId } }, { $set: { current: false } });
+      await Campaigns.updateOne({ _id: event.campaignId }, { $set: { current: true, published: true } });
+    }
+    const c = await Campaigns.findOne({ _id: event.campaignId }, { projection: { published: 1, current: 1 } });
+    res.send({ success: true, payload: { published: c.published !== false, current: Boolean(c.current) } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** DELETE /funds/:id/pronami — তালিকা আলাদা করা (তালিকা ও জমা প্রণামীর পাতায় থেকে যায়)। শুধু সুপার অ্যাডমিন। */
+const unlinkPronami = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    if (!event.campaignId) return res.send({ success: true, payload: null });
+    const c = await Campaigns.findOne({ _id: event.campaignId }, { projection: { name: 1, year: 1 } });
+    await Events.updateOne({ _id: event._id }, { $set: { campaignId: null, updatedAt: new Date(), updatedBy: who(req) }, $push: { history: trace(req, "update", [{ field: "campaignId", label: LABELS.campaignId, from: Pronami.titleOf(c), to: "" }]) } });
+    res.send({ success: true, payload: null });
+  } catch (e) {
+    next(e);
+  }
+};
+
+// ---------- সুপার অ্যাডমিন: লুকানো, মুছে ফেলা ও ফিরিয়ে আনা ----------
+// কিছুই ডেটাবেজ থেকে একেবারে মোছা হয় না: "মুছে ফেলা" চিহ্ন পড়ে, হিসাব থেকে বাদ যায়, ইতিহাসে থাকে, চাইলে ফিরিয়ে আনা যায়।
+const gone = (req) => ({ deleted: true, deletedAt: new Date(), deletedBy: who(req) });
+const back = { deleted: "", deletedAt: "", deletedBy: "" };
+
+/** PATCH /funds/:id/hidden { hidden } — ইভেন্ট লুকানো/দেখানো। লুকানো ইভেন্ট সুপার অ্যাডমিন ছাড়া কেউ দেখেন না। */
+const setHidden = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    const hidden = Boolean(req.body?.hidden);
+    if (Boolean(event.hidden) === hidden) return res.send({ success: true, payload: { _id: event._id, hidden } });
+    await Events.updateOne(
+      { _id: event._id },
+      { $set: { hidden, updatedAt: new Date(), updatedBy: who(req) }, $push: { history: trace(req, hidden ? "hide" : "unhide", [{ field: "hidden", label: "দেখা যায়", from: hidden ? "হ্যাঁ" : "না", to: hidden ? "না (লুকানো)" : "হ্যাঁ" }]) } },
+    );
+    res.send({ success: true, payload: { _id: event._id, hidden } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** DELETE /funds/:id — পুরো ইভেন্ট মুছে ফেলা (মুছে ফেলা তালিকায় যায়)। */
+const removeEvent = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    if (!event.deleted) await Events.updateOne({ _id: event._id }, { $set: gone(req), $push: { history: trace(req, "delete", [], s(req.body?.reason, 300)) } });
+    res.send({ success: true, payload: { _id: event._id } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** DELETE /funds/:id/entries/:eid — একটি লেনদেন মুছে ফেলা। */
+const removeEntry = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    const entry = await loadEntry(req, event);
+    if (entry.kind === "advance") {
+      const kids = await Entries.countDocuments({ eventId: event._id, advanceId: entry._id, status: { $ne: "rejected" }, ...LIVE });
+      if (kids) throw createHttpError(409, `এই অগ্রিম থেকে ${bnYear(kids)}টি খরচ/ফেরত লেখা আছে; আগে সেগুলো মুছুন`);
+    }
+    await Entries.updateOne({ _id: entry._id }, { $set: gone(req), $push: { history: trace(req, "delete", [], s(req.body?.reason, 300)) } });
+    res.send({ success: true, payload: { _id: entry._id } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** DELETE /funds/:id/pledges/:pid — ধার্য চাঁদার তালিকা থেকে একটি নাম মুছে ফেলা (জমা দেওয়া টাকা আয়ে থেকে যায়)। */
+const removePledge = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    const id = oid(req.params.pid);
+    // প্রণামীর তালিকার নাম: জমা না থাকলে তবেই তালিকা থেকে সরানো যায় (টাকার হিসাব হারায় না)
+    const linked = event.campaignId && id && (await Cada.findOne({ _id: id, campaignId: event.campaignId }));
+    if (linked) {
+      if (Number(linked.paidTk) > 0) throw createHttpError(409, `${linked.name}-এর জমা লেখা আছে; আগে জমা বিয়োগ করে শূন্য করুন, তারপর মুছুন`);
+      await Cada.deleteOne({ _id: id });
+      return res.send({ success: true, payload: { _id: id } });
+    }
+    const old = id && (await Pledges.findOne({ _id: id, eventId: event._id, ...LIVE }));
+    if (!old) throw createHttpError(404, "নামটি পাওয়া যায়নি");
+    await Pledges.updateOne({ _id: id }, { $set: gone(req), $push: { history: trace(req, "delete") } });
+    res.send({ success: true, payload: { _id: id } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** GET /funds/trash — মুছে ফেলা ইভেন্টগুলো; GET /funds/:id/trash — এই ইভেন্টের মুছে ফেলা লেনদেন, খাত ও নাম। */
+const trashEvents = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const list = await Events.find({ deleted: true, purged: { $ne: true } }, { projection: { title: 1, deletedAt: 1, deletedBy: 1, startDate: 1 } }).sort({ deletedAt: -1 }).limit(200).toArray();
+    res.send({ success: true, payload: list.map((e) => ({ kind: "event", _id: e._id, title: e.title, startDate: e.startDate, at: e.deletedAt, by: e.deletedBy?.name || "" })) });
+  } catch (e) {
+    next(e);
+  }
+};
+const trash = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    const [entries, items, pledges] = await Promise.all([
+      Entries.find({ eventId: event._id, deleted: true, purged: { $ne: true } }).sort({ deletedAt: -1 }).limit(500).toArray(),
+      Items.find({ eventId: event._id, removed: true, purged: { $ne: true } }).sort({ removedAt: -1 }).limit(500).toArray(),
+      Pledges.find({ eventId: event._id, deleted: true, purged: { $ne: true } }).sort({ deletedAt: -1 }).limit(500).toArray(),
+    ]);
+    res.send({
+      success: true,
+      payload: [
+        ...entries.map((x) => ({ kind: "entry", _id: x._id, title: x.party || x.category || x.sourceLabel || "", type: x.kind, amount: x.amount, date: x.date, at: x.deletedAt, by: x.deletedBy?.name || "" })),
+        ...items.map((x) => ({ kind: "item", _id: x._id, title: x.name, group: x.group || GENERAL, at: x.removedAt, by: x.removedBy?.name || "" })),
+        ...pledges.map((x) => ({ kind: "pledge", _id: x._id, title: x.name, amount: x.amount, at: x.deletedAt, by: x.deletedBy?.name || "" })),
+      ].sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0)),
+    });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/** POST /funds/:id/restore { kind: "event" | "entry" | "item" | "pledge", rid } — মুছে ফেলা জিনিস ফিরিয়ে আনা। */
+const restore = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    const kind = req.body?.kind || "event";
+    const note = trace(req, "restore");
+    if (kind === "event") {
+      if (!event.deleted) return res.send({ success: true, payload: { _id: event._id } });
+      await Events.updateOne({ _id: event._id }, { $unset: back, $push: { history: note } });
+      return res.send({ success: true, payload: { _id: event._id } });
+    }
+    const rid = oid(String(req.body?.rid || ""));
+    if (!rid) throw createHttpError(400, "অবৈধ আইডি");
+    if (kind === "item") {
+      const it = await Items.findOne({ _id: rid, eventId: event._id, removed: true, purged: { $ne: true } });
+      if (!it) throw createHttpError(404, "খাতটি পাওয়া যায়নি");
+      const dup = await Items.findOne({ eventId: event._id, removed: { $ne: true }, name: new RegExp(`^${escRx(it.name)}$`, "i") });
+      if (dup) throw createHttpError(409, `"${it.name}" নামে আরেকটি খাত ফর্দে আছে, তাই ফিরিয়ে আনা যায় না`);
+      await Items.updateOne({ _id: rid }, { $set: { removed: false }, $unset: { removedAt: "", removedBy: "" }, $push: { history: note } });
+      return res.send({ success: true, payload: { _id: rid } });
+    }
+    const Col = kind === "entry" ? Entries : kind === "pledge" ? Pledges : null;
+    if (!Col) throw createHttpError(400, "কী ফিরিয়ে আনবেন, বোঝা যায়নি");
+    const doc = await Col.findOne({ _id: rid, eventId: event._id, deleted: true, purged: { $ne: true } });
+    if (!doc) throw createHttpError(404, "মুছে ফেলা তালিকায় পাওয়া যায়নি");
+    if (kind === "entry" && doc.advanceId && !(await Entries.findOne({ _id: doc.advanceId, ...LIVE }))) throw createHttpError(409, "যে অগ্রিম থেকে এই খরচ, সেটি মুছে ফেলা আছে; আগে সেটি ফিরিয়ে আনুন");
+    await Col.updateOne({ _id: rid }, { $unset: back, $push: { history: note } });
+    res.send({ success: true, payload: { _id: rid } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/**
+ * POST /funds/:id/purge { kind?: "event" | "entry" | "item" | "pledge", rid } — চিরতরে মুছে ফেলা।
+ * ব্যবহারকারীর কাছে এটি স্থায়ীভাবে মুছে যাওয়া: কোথাও দেখা যায় না, ফেরানোও যায় না।
+ * নিরাপত্তার জন্য ডেটাবেজে "purged" চিহ্নসহ থেকে যায় (Google Sheet ব্যাকআপেও), তাই ভুল হলে ডেভেলপার উদ্ধার করতে পারেন।
+ */
+const purge = async (req, res, next) => {
+  try {
+    needAdmin(req);
+    const event = await loadEvent(req);
+    const kind = req.body?.kind || "event";
+    const mark = { purged: true, purgedAt: new Date(), purgedBy: who(req) };
+    if (kind === "event") {
+      await Events.updateOne({ _id: event._id }, { $set: { ...(event.deleted ? {} : gone(req)), ...mark }, $push: { history: trace(req, "purge") } });
+      return res.send({ success: true, payload: { _id: event._id } });
+    }
+    const rid = oid(String(req.body?.rid || ""));
+    if (!rid) throw createHttpError(400, "অবৈধ আইডি");
+    const [Col, f] = kind === "item" ? [Items, { removed: true }] : kind === "entry" ? [Entries, { deleted: true }] : kind === "pledge" ? [Pledges, { deleted: true }] : [];
+    if (!Col) throw createHttpError(400, "কী মুছবেন, বোঝা যায়নি");
+    const r = await Col.updateOne({ _id: rid, eventId: event._id, ...f, purged: { $ne: true } }, { $set: mark, $push: { history: trace(req, "purge") } });
+    if (!r.matchedCount) throw createHttpError(404, "আগে “মুছে ফেলা” তালিকায় পাঠান, তারপর চিরতরে মুছুন");
+    res.send({ success: true, payload: { _id: rid } });
+  } catch (e) {
+    next(e);
+  }
+};
+
 module.exports = {
-  listEvents, overview, campaignOptions, createEvent, updateEvent,
+  listEvents, overview, listPayload, mapLinked, buildOverview, roleIn, canView, campaignOptions, campaignNames, fundForCampaign, holderCash, pledgeReceipt, pledgePayHolder, createEvent, updateEvent,
   listEntries, createEntry, updateEntry, review,
   createItem, updateItem, removeItem, renameGroup,
   catalog, catalogAdd, catalogEdit, catalogRemove, catalogGroup, findPeople,
   createPledge, updatePledge,
+  setHidden, removeEvent, removeEntry, removePledge, trashEvents, trash, restore, purge,
+  payPledge, linkPronami, pronamiShow, unlinkPronami,
   computeTotals,
+  buildStatement,
+  statementAccess,
+  statement,
+  cashCheck,
 };

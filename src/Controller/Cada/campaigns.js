@@ -1,6 +1,6 @@
 const { ObjectId } = require("mongodb");
 const createHttpError = require("http-errors");
-const { Cada, pronamiCampaigns } = require("../../Dbconfig/DatabaseConfig");
+const { client, Cada, pronamiCampaigns } = require("../../Dbconfig/DatabaseConfig");
 const { handleSuccess } = require("../../Services/SuccessError");
 const { cleanText, toEnglishDigits } = require("../../lib/money");
 const { ACCESS } = require("../../lib/roles");
@@ -127,9 +127,18 @@ const listCampaigns = async (req, res, next) => {
     const list = await pronamiCampaigns.find(filter).sort({ year: -1, createdAt: -1 }).toArray();
     const s = await stats(list.map((c) => c._id));
     const empty = { count: 0, fixed: 0, paid: 0, remaining: 0, cleared: 0 };
+    // যে তহবিলের সাথে তালিকাটি যুক্ত (লুকানো/মুছে ফেলা নয় এবং সবার দেখার মতো), তার লিংক: প্রণামী পাতা থেকে পুরো আয়-ব্যয় দেখা যায়
+    const funds = list.length
+      ? await client.db("rbcDatabase").collection("fundEvents")
+          .find({ campaignId: { $in: list.map((c) => c._id) }, deleted: { $ne: true }, hidden: { $ne: true }, purged: { $ne: true }, visibility: { $in: ["public", "members"] } }, { projection: { title: 1, campaignId: 1 } })
+          .toArray()
+      : [];
     return handleSuccess(res, {
       message: "প্রণামীর তালিকাসমূহ",
-      payload: list.map((c) => ({ ...c, title: titleOf(c), stats: s[String(c._id)] || empty })),
+      payload: list.map((c) => {
+        const f = funds.find((x) => String(x.campaignId) === String(c._id));
+        return { ...c, title: titleOf(c), stats: s[String(c._id)] || empty, fund: f ? { _id: f._id, title: f.title } : null };
+      }),
     });
   } catch (error) {
     next(error);
@@ -215,4 +224,20 @@ const deleteCampaign = async (req, res, next) => {
   }
 };
 
-module.exports = { ensureCampaigns, currentCampaign, resolveCampaign, assertOpen, isManager, titleOf, stats, NUM, listCampaigns, createCampaign, updateCampaign, deleteCampaign };
+/**
+ * GET /cada/campaigns/:id/card — শেয়ার করা লিংকের প্রিভিউ (og ট্যাগ) এর জন্য: শুধু নাম আর মোট হিসাব।
+ * লগইন লাগে না, তাই কারো নাম বা টাকা আলাদা করে দেখায় না; প্রণামী পাতায় দেখানো (published) তালিকা ছাড়া কিছু দেয় না।
+ */
+const campaignCard = async (req, res, next) => {
+  try {
+    const c = await pronamiCampaigns.findOne({ _id: new ObjectId(req.params.id) }, { projection: { name: 1, year: 1, published: 1, status: 1 } });
+    if (!c || c.published === false) throw createHttpError(404, "তালিকাটি পাওয়া যায়নি");
+    const [t] = await Cada.aggregate([{ $match: { campaignId: c._id } }, { $group: { _id: null, count: { $sum: 1 }, fixed: { $sum: NUM("fixedTk") }, paid: { $sum: NUM("paidTk") } } }]).toArray();
+    res.set("Cache-Control", "public, max-age=300");
+    return handleSuccess(res, { message: "তালিকা", payload: { _id: c._id, title: titleOf(c), status: c.status, count: t?.count || 0, fixed: t?.fixed || 0, paid: t?.paid || 0 } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports = { ensureCampaigns, campaignCard, currentCampaign, resolveCampaign, assertOpen, isManager, titleOf, stats, NUM, readFields, assertUnique, listCampaigns, createCampaign, updateCampaign, deleteCampaign };

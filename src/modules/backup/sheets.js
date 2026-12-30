@@ -206,11 +206,13 @@ const tableOf = async (key) => {
 
 // ---------- শিটের ট্যাব ----------
 let tabs = null; // title -> sheetId
+let grid = new Map(); // title -> { rows, cols } (শিটের বর্তমান মাপ; এর বাইরে লিখলে/মুছলে Google ত্রুটি দেয়)
 const formatted = new Set();
 const loadTabs = async (force) => {
   if (tabs && !force) return tabs;
-  const meta = await call(`/${sheetIdOf()}?fields=sheets.properties`);
+  const meta = await call(`/${sheetIdOf()}?fields=sheets.properties(sheetId,title,gridProperties(rowCount,columnCount))`);
   tabs = new Map(meta.sheets.map((s) => [s.properties.title, s.properties.sheetId]));
+  grid = new Map(meta.sheets.map((s) => [s.properties.title, { rows: s.properties.gridProperties?.rowCount || 1000, cols: s.properties.gridProperties?.columnCount || 26 }]));
   return tabs;
 };
 const ensureTabs = async (titles) => {
@@ -219,7 +221,12 @@ const ensureTabs = async (titles) => {
   if (!add.length) return;
   try {
     const r = await call(`/${sheetIdOf()}:batchUpdate`, "POST", { requests: add.map((title) => ({ addSheet: { properties: { title } } })) });
-    for (const rep of r.replies) if (rep.addSheet) tabs.set(rep.addSheet.properties.title, rep.addSheet.properties.sheetId);
+    for (const rep of r.replies) {
+      if (!rep.addSheet) continue;
+      const pr = rep.addSheet.properties;
+      tabs.set(pr.title, pr.sheetId);
+      grid.set(pr.title, { rows: pr.gridProperties?.rowCount || 1000, cols: pr.gridProperties?.columnCount || 26 });
+    }
   } catch (e) {
     // অন্য কেউ একই সময়ে ট্যাব বানিয়ে ফেললে: নতুন করে পড়ে নেওয়া
     await loadTabs(true);
@@ -265,20 +272,35 @@ async function writeCollections(keys, { full = false } = {}) {
   for (const k of list) tables.push(await tableOf(k));
   const at = new Date();
   const all = [{ title: INDEX, values: await indexValues(at) }, ...tables];
+  // প্রতিবার শিটের আসল মাপ পড়ে নেওয়া (কেউ হাতে সারি/কলাম বদলালেও ভুল জায়গায় লেখা বা মোছা হয় না)
+  await loadTabs(true);
   await ensureTabs([INDEX, JOURNAL, ...tables.map((t) => t.title)]);
 
-  // আগে নতুন লেখা, তারপর পুরনো বাড়তি সারি/কলাম মোছা (মাঝে শিট ফাঁকা দেখায় না)
+  // ট্যাব ছোট হলে আগে বড় করা (নইলে Google "exceeds grid limits" ত্রুটি দেয়)
+  const size = all.map((t) => ({ t, rows: Math.max(t.values.length, 1), cols: Math.max(1, ...t.values.map((r) => r.length)) }));
+  const grow = size
+    .filter(({ t, rows, cols }) => rows > grid.get(t.title).rows || cols > grid.get(t.title).cols)
+    .map(({ t, rows, cols }) => {
+      const g = grid.get(t.title);
+      const next = { rows: Math.max(g.rows, rows), cols: Math.max(g.cols, cols) };
+      grid.set(t.title, next);
+      return { updateSheetProperties: { properties: { sheetId: tabs.get(t.title), gridProperties: { rowCount: next.rows, columnCount: next.cols } }, fields: "gridProperties(rowCount,columnCount)" } };
+    });
+  if (grow.length) await call(`/${sheetIdOf()}:batchUpdate`, "POST", { requests: grow });
+
+  // একই ট্যাবে শুধু হালনাগাদ: নতুন মান ওপরে লেখা, তারপর আগের বাড়তি সারি/কলাম খালি করা (নতুন শিট বা ট্যাব খোলা হয় না)
   await call(`/${sheetIdOf()}/values:batchUpdate`, "POST", {
     valueInputOption: "RAW",
     data: all.map((t) => ({ range: `'${t.title}'!A1`, values: t.values.length ? t.values : [["(খালি)"]] })),
   });
-  await call(`/${sheetIdOf()}/values:batchClear`, "POST", {
-    ranges: all.flatMap((t) => {
-      const rows = Math.max(t.values.length, 1);
-      const cols = Math.max(1, ...t.values.map((r) => r.length));
-      return [`'${t.title}'!A${rows + 1}:ZZ`, `'${t.title}'!${colName(cols + 1)}1:ZZ${rows}`];
-    }),
+  const ranges = size.flatMap(({ t, rows, cols }) => {
+    const g = grid.get(t.title);
+    const out = [];
+    if (g.rows > rows) out.push(`'${t.title}'!A${rows + 1}:${colName(g.cols)}${g.rows}`);
+    if (g.cols > cols) out.push(`'${t.title}'!${colName(cols + 1)}1:${colName(g.cols)}${rows}`);
+    return out;
   });
+  if (ranges.length) await call(`/${sheetIdOf()}/values:batchClear`, "POST", { ranges });
 
   const requests = [];
   for (const t of tables) {
@@ -305,6 +327,55 @@ async function writeCollections(keys, { full = false } = {}) {
   }
   if (requests.length) await call(`/${sheetIdOf()}:batchUpdate`, "POST", { requests });
   return { at, tabs: tables.map(({ key, title, rows, truncated }) => ({ collection: key.replace(/^rbcDatabase\./, ""), title, rows, truncated })) };
+}
+
+// ---------- শিট থেকে পড়া (ডাটাবেজ বন্ধ থাকলে শুধু দেখার জন্য) ----------
+const STAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+/** শিটের এক ঘর থেকে আবার মান: JSON লেখা হলে বস্তু/তালিকা, ঢাকা-সময়ের তারিখ-সময় হলে Date, বাকিগুলো যেমন আছে। */
+const uncell = (v) => {
+  if (typeof v !== "string") return v;
+  if (v === "") return undefined;
+  if ((v[0] === "{" && v.endsWith("}")) || (v[0] === "[" && v.endsWith("]"))) {
+    try {
+      return JSON.parse(v);
+    } catch {
+      return v;
+    }
+  }
+  if (STAMP.test(v)) {
+    const d = new Date(`${v.replace(" ", "T")}+06:00`);
+    return Number.isNaN(d.getTime()) ? v : d;
+  }
+  return v;
+};
+const toDocs = (values = []) => {
+  const [head = [], ...rows] = values;
+  if (!head.length || head[0] === "(খালি)") return [];
+  return rows.map((r) => {
+    const d = {};
+    head.forEach((k, i) => {
+      const v = uncell(r[i]);
+      if (v !== undefined && k) d[k] = v;
+    });
+    return d;
+  });
+};
+const SAVED_AT = /সর্বশেষ হালনাগাদ: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/;
+/**
+ * কয়েকটি কালেকশন শিট থেকে পড়া: { at (শিট শেষ কবে হালনাগাদ), docs: { name: [...] } }।
+ * names: "rbcDatabase"-এর কালেকশনের নাম (যেমন "fundEntries")।
+ */
+async function readCollections(names) {
+  const ranges = [`'${INDEX}'!A2`, ...names.map((n) => `'${tabTitle(n)}'`)];
+  const q = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join("&");
+  const j = await call(`/${sheetIdOf()}/values:batchGet?${q}&valueRenderOption=UNFORMATTED_VALUE&majorDimension=ROWS`);
+  const vr = j.valueRanges || [];
+  const stamp = String(vr[0]?.values?.[0]?.[0] || "").match(SAVED_AT);
+  const docs = {};
+  names.forEach((n, i) => {
+    docs[n] = toDocs(vr[i + 1]?.values || []);
+  });
+  return { at: stamp ? new Date(`${stamp[1].replace(" ", "T")}+06:00`) : null, docs };
 }
 
 let journalReady = false;
@@ -338,4 +409,4 @@ async function backupToSheets() {
   return { ...r, sheetUrl: sheetUrl() };
 }
 
-module.exports = { backupToSheets, writeCollections, appendJournal, allKeys, enabled, readKey, sheetUrl, titleOf, toTable, cell, when, SKIP, DATABASES };
+module.exports = { backupToSheets, writeCollections, readCollections, toDocs, uncell, appendJournal, allKeys, enabled, readKey, sheetUrl, titleOf, toTable, cell, when, SKIP, DATABASES };

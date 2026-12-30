@@ -7,7 +7,8 @@
  * - লেখা সফল হলে: কোন কালেকশন বদলাল তা `_sheetSync`-এ, আর "কে কী করলেন" এক লাইন `_sheetJournal`-এ জমা হয়।
  *   (ডাটাবেজে জমা থাকে বলে Google সাময়িক বন্ধ থাকলেও কিছু হারায় না; পরের বার পাঠানো হয়।)
  * - দেড় সেকেন্ড পর (একসাথে অনেক লেখা হলে একবারেই) বদলানো ট্যাবগুলো নতুন করে লেখা হয় এবং খাতায় লাইন যোগ হয়।
- * - শেষ পুরো ব্যাকআপ ২৪ ঘণ্টার বেশি পুরনো হলে পুরোটা আবার লেখা হয় (cron না চললেও)।
+ * - পুরো ব্যাকআপ শুধু প্রথমবার (শিটে কখনো লেখা না হলে); এরপর শুধু বদলানো ট্যাব একই জায়গায় হালনাগাদ হয়।
+ *   প্রতিদিন রাতের cron একই ট্যাবগুলো মিলিয়ে নেয় (নতুন শিট/ট্যাব খোলে না)। ব্যর্থ হলে ঘণ্টায় একবারের বেশি আবার চেষ্টা হয় না।
  * Vercel-এ উত্তর পাঠানোর পরও কাজটা শেষ করতে waitUntil ব্যবহার হয়।
  */
 const { AsyncLocalStorage } = require("async_hooks");
@@ -16,7 +17,7 @@ const sheets = require("./sheets");
 
 const als = new AsyncLocalStorage();
 const DELAY_MS = Number(process.env.SHEETS_DELAY_MS) || 1500;
-const FULL_EVERY_MS = 24 * 60 * 60 * 1000;
+const RETRY_FULL_MS = 60 * 60 * 1000;
 const META_DB = "rbcDatabase";
 // এগুলোর ট্যাব হালনাগাদ হয়, কিন্তু খাতায় আলাদা লাইন লাগে না (অন্য কাজের সাথেই লেখা হয়)
 const NO_JOURNAL = new Set(["auditLogs"]);
@@ -32,8 +33,29 @@ const meta = () => client.db(META_DB);
 const syncCol = () => meta().collection("_sheetSync");
 const journalCol = () => meta().collection("_sheetJournal");
 
-/** অনুরোধ চলাকালে কে লিখছেন তা জানতে (express middleware)। */
-const context = (req, res, next) => als.run({ req }, next);
+/** অনুরোধ চলাকালে কে লিখছেন তা জানতে (express middleware)। সাথে আটকে থাকা হালনাগাদ থাকলে আবার পাঠানো। */
+const context = (req, res, next) => {
+  maybeRetry();
+  als.run({ req }, next);
+};
+
+// Google সাময়িক বন্ধ থাকায় কিছু পাঠানো বাকি থাকলে: পরের লেখা বা রাতের cron-এর অপেক্ষা না করে
+// সাইটে কেউ এলেই (৫ মিনিটে একবারের বেশি নয়) আবার পাঠানো, যাতে শিট সবসময় প্রায় সাথে সাথে মিলে থাকে।
+const RETRY_MS = 5 * 60 * 1000;
+let lastRetry = 0;
+function maybeRetry() {
+  if (!client || !sheets.enabled() || pending || Date.now() - lastRetry < RETRY_MS) return;
+  lastRetry = Date.now();
+  const p = (async () => {
+    const [waiting, journal, st] = await Promise.all([
+      syncCol().countDocuments({ _id: { $not: /^_/ }, dirtyAt: { $exists: true }, $expr: { $or: [{ $not: ["$syncedAt"] }, { $gt: ["$dirtyAt", "$syncedAt"] }] } }),
+      journalCol().estimatedDocumentCount(),
+      syncCol().findOne({ _id: "_status" }),
+    ]);
+    if (waiting || journal || (!st?.fullAt && sheets.enabled())) await schedule();
+  })().catch(() => {});
+  keepAlive(p);
+}
 
 const countOf = (method, r) => {
   if (!r) return 0;
@@ -113,7 +135,9 @@ async function flush() {
   const started = new Date();
   try {
     const st = await syncCol().findOne({ _id: "_status" });
-    const fullDue = !st?.fullAt || started - new Date(st.fullAt) > FULL_EVERY_MS;
+    // আগে কখনো পুরো ব্যাকআপ না হলে একবার (ব্যর্থ হলে ঘণ্টায় একবারের বেশি নয়, যাতে প্রতিটি লেখায় সব আবার শুরু না হয়)
+    const fullDue = !st?.fullAt && (!st?.fullTriedAt || started - new Date(st.fullTriedAt) > RETRY_FULL_MS);
+    if (fullDue) await status({ fullTriedAt: started });
     const dirty = await syncCol().find({ _id: { $not: /^_/ }, dirtyAt: { $exists: true } }).toArray();
     const keys = dirty.filter((d) => !d.syncedAt || d.dirtyAt > d.syncedAt).map((d) => d._id);
     if (fullDue) await sheets.writeCollections(null, { full: true });

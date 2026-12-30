@@ -59,6 +59,42 @@ app.use(
     maxAge: 86400,
   }),
 );
+// ডাটাবেজ প্রস্তুত না থাকলে (সার্ভার সবে জেগেছে বা সংযোগ ভেঙেছিল) আগে সংযোগ, তারপর অনুরোধ।
+// না পেলে (৬ সেকেন্ডে, Vercel-এর ১০ সেকেন্ডের সীমার আগেই): পড়ার অনুরোধ Google Sheet-এর ব্যাকআপ থেকে, লেখা সাময়িক বন্ধ।
+// সবে ব্যর্থ হলে (২০ সেকেন্ডের মধ্যে) আর অপেক্ষা না করে সরাসরি ব্যাকআপ, আর পেছনে আবার সংযোগের চেষ্টা চলে।
+const { mongodbConnection } = require("./Dbconfig/DatabaseConfig");
+const fallback = require("./modules/backup/fallback");
+let lastFail = 0;
+const offline = (req, res) =>
+  fallback.serve(req, res).catch(() => {
+    if (!res.headersSent) res.status(503).send({ success: false, message: "সংযোগে সাময়িক সমস্যা, কয়েক সেকেন্ড পরে আবার চেষ্টা করুন" });
+  });
+app.use((req, res, next) => {
+  if (req.path === "/" || req.path === "/health" || req.method === "OPTIONS") return next();
+  if (Date.now() - lastFail < 20000) {
+    mongodbConnection().then(() => { lastFail = 0; }, () => { lastFail = Date.now(); });
+    return offline(req, res);
+  }
+  let done = false;
+  const timer = setTimeout(() => {
+    done = true;
+    lastFail = Date.now();
+    if (!res.headersSent) offline(req, res);
+  }, 6000);
+  mongodbConnection().then(
+    () => {
+      clearTimeout(timer);
+      lastFail = 0;
+      if (!done) next();
+    },
+    (e) => {
+      clearTimeout(timer);
+      lastFail = Date.now();
+      console.error("MongoDB connect failed:", e.message);
+      if (!done && !res.headersSent) offline(req, res);
+    },
+  );
+});
 // Image uploads parse their own (larger) body before the global parser.
 app.use("/api/v1/uploads", require("./modules/uploads/route"));
 app.use(express.json({ limit: "2mb" }));

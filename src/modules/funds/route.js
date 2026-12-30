@@ -22,6 +22,7 @@ const funds = express.Router();
 
 funds.get("/", optionalAuth, c.listEvents);
 funds.get("/campaigns", signedIn, c.campaignOptions);
+funds.get("/campaigns/:cid/names", signedIn, c.campaignNames);
 funds.post("/", requireRole(ACCESS.admin), writeLimiter, c.createEvent);
 // তৈরি ফর্দের তালিকা ও টিমের জন্য মানুষ খোঁজা ("/:id"-এর আগে থাকতে হবে)
 funds.get("/catalog", signedIn, c.catalog);
@@ -30,13 +31,24 @@ funds.patch("/catalog-group", signedIn, writeLimiter, c.catalogGroup);
 funds.patch("/catalog/:cid", signedIn, writeLimiter, c.catalogEdit);
 funds.delete("/catalog/:cid", signedIn, writeLimiter, c.catalogRemove);
 funds.get("/people", signedIn, c.findPeople);
+// সুপার অ্যাডমিন: লুকানো, মুছে ফেলা, ফিরিয়ে আনা
+funds.get("/trash", signedIn, c.trashEvents);
 funds.get("/:id", optionalAuth, c.overview);
 funds.patch("/:id", signedIn, writeLimiter, c.updateEvent);
+funds.delete("/:id", signedIn, writeLimiter, c.removeEvent);
+funds.patch("/:id/hidden", signedIn, writeLimiter, c.setHidden);
+funds.get("/:id/trash", signedIn, c.trash);
+funds.post("/:id/restore", signedIn, writeLimiter, c.restore);
+funds.post("/:id/purge", signedIn, writeLimiter, c.purge);
 
 funds.get("/:id/entries", optionalAuth, c.listEntries);
 funds.post("/:id/entries", signedIn, writeLimiter, c.createEntry);
 funds.patch("/:id/entries/:eid", signedIn, writeLimiter, c.updateEntry);
+funds.delete("/:id/entries/:eid", signedIn, writeLimiter, c.removeEntry);
 funds.post("/:id/review", signedIn, writeLimiter, c.review);
+// একজনের হাতের টাকার বিবরণী (ম্যানেজার সবারটা, সহকারী নিজেরটা) ও ক্যাশ মেলানো (ম্যানেজার)
+funds.get("/:id/statement", signedIn, c.statement);
+funds.post("/:id/cash-checks", signedIn, writeLimiter, c.cashCheck);
 
 funds.post("/:id/items", signedIn, writeLimiter, c.createItem);
 funds.patch("/:id/items/:iid", signedIn, writeLimiter, c.updateItem);
@@ -45,5 +57,13 @@ funds.patch("/:id/groups", signedIn, writeLimiter, c.renameGroup);
 
 funds.post("/:id/pledges", signedIn, writeLimiter, c.createPledge);
 funds.patch("/:id/pledges/:pid", signedIn, writeLimiter, c.updatePledge);
+funds.post("/:id/pledges/:pid/pay", signedIn, writeLimiter, c.payPledge);
+funds.get("/:id/pledges/:pid/receipt", signedIn, c.pledgeReceipt);
+funds.patch("/:id/pledges/:pid/payments/:payId", signedIn, writeLimiter, c.pledgePayHolder);
+// প্রণামীর তালিকা: খোলা/যুক্ত করা (ম্যানেজার), প্রণামী পাতায় দেখানো ও আলাদা করা (সুপার অ্যাডমিন)
+funds.post("/:id/pronami", signedIn, writeLimiter, c.linkPronami);
+funds.patch("/:id/pronami", signedIn, writeLimiter, c.pronamiShow);
+funds.delete("/:id/pronami", signedIn, writeLimiter, c.unlinkPronami);
+funds.delete("/:id/pledges/:pid", signedIn, writeLimiter, c.removePledge);
 
 module.exports = funds;

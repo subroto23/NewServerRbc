@@ -33,8 +33,29 @@ const meta = () => client.db(META_DB);
 const syncCol = () => meta().collection("_sheetSync");
 const journalCol = () => meta().collection("_sheetJournal");
 
-/** অনুরোধ চলাকালে কে লিখছেন তা জানতে (express middleware)। */
-const context = (req, res, next) => als.run({ req }, next);
+/** অনুরোধ চলাকালে কে লিখছেন তা জানতে (express middleware)। সাথে আটকে থাকা হালনাগাদ থাকলে আবার পাঠানো। */
+const context = (req, res, next) => {
+  maybeRetry();
+  als.run({ req }, next);
+};
+
+// Google সাময়িক বন্ধ থাকায় কিছু পাঠানো বাকি থাকলে: পরের লেখা বা রাতের cron-এর অপেক্ষা না করে
+// সাইটে কেউ এলেই (৫ মিনিটে একবারের বেশি নয়) আবার পাঠানো, যাতে শিট সবসময় প্রায় সাথে সাথে মিলে থাকে।
+const RETRY_MS = 5 * 60 * 1000;
+let lastRetry = 0;
+function maybeRetry() {
+  if (!client || !sheets.enabled() || pending || Date.now() - lastRetry < RETRY_MS) return;
+  lastRetry = Date.now();
+  const p = (async () => {
+    const [waiting, journal, st] = await Promise.all([
+      syncCol().countDocuments({ _id: { $not: /^_/ }, dirtyAt: { $exists: true }, $expr: { $or: [{ $not: ["$syncedAt"] }, { $gt: ["$dirtyAt", "$syncedAt"] }] } }),
+      journalCol().estimatedDocumentCount(),
+      syncCol().findOne({ _id: "_status" }),
+    ]);
+    if (waiting || journal || (!st?.fullAt && sheets.enabled())) await schedule();
+  })().catch(() => {});
+  keepAlive(p);
+}
 
 const countOf = (method, r) => {
   if (!r) return 0;

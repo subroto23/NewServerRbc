@@ -21,6 +21,8 @@ CadaRoute.get("/:id/payments", managers, ledger.listPayments);
 CadaRoute.post("/create", managers, writeLimiter, cadaPostController);
 CadaRoute.post("/bulk", managers, writeLimiter, ledger.bulkAdd);
 CadaRoute.post("/:id/payments", managers, writeLimiter, ledger.addPayment);
+CadaRoute.patch("/:id/payments/:payId", managers, writeLimiter, ledger.setHolder);
+CadaRoute.get("/:id/receipt", managers, ledger.receipt);
 CadaRoute.patch("/update/:id", managers, writeLimiter, CadaUpdateController);
 CadaRoute.delete("/:id", requireRole(ACCESS.admin), cadaDeleteById);
 

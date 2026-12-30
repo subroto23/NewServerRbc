@@ -55,6 +55,8 @@ funds.patch("/:id/groups", signedIn, writeLimiter, c.renameGroup);
 funds.post("/:id/pledges", signedIn, writeLimiter, c.createPledge);
 funds.patch("/:id/pledges/:pid", signedIn, writeLimiter, c.updatePledge);
 funds.post("/:id/pledges/:pid/pay", signedIn, writeLimiter, c.payPledge);
+funds.get("/:id/pledges/:pid/receipt", signedIn, c.pledgeReceipt);
+funds.patch("/:id/pledges/:pid/payments/:payId", signedIn, writeLimiter, c.pledgePayHolder);
 // প্রণামীর তালিকা: খোলা/যুক্ত করা (ম্যানেজার), প্রণামী পাতায় দেখানো ও আলাদা করা (সুপার অ্যাডমিন)
 funds.post("/:id/pronami", signedIn, writeLimiter, c.linkPronami);
 funds.patch("/:id/pronami", signedIn, writeLimiter, c.pronamiShow);

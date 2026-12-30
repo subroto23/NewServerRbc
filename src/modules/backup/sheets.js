@@ -329,6 +329,55 @@ async function writeCollections(keys, { full = false } = {}) {
   return { at, tabs: tables.map(({ key, title, rows, truncated }) => ({ collection: key.replace(/^rbcDatabase\./, ""), title, rows, truncated })) };
 }
 
+// ---------- শিট থেকে পড়া (ডাটাবেজ বন্ধ থাকলে শুধু দেখার জন্য) ----------
+const STAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+/** শিটের এক ঘর থেকে আবার মান: JSON লেখা হলে বস্তু/তালিকা, ঢাকা-সময়ের তারিখ-সময় হলে Date, বাকিগুলো যেমন আছে। */
+const uncell = (v) => {
+  if (typeof v !== "string") return v;
+  if (v === "") return undefined;
+  if ((v[0] === "{" && v.endsWith("}")) || (v[0] === "[" && v.endsWith("]"))) {
+    try {
+      return JSON.parse(v);
+    } catch {
+      return v;
+    }
+  }
+  if (STAMP.test(v)) {
+    const d = new Date(`${v.replace(" ", "T")}+06:00`);
+    return Number.isNaN(d.getTime()) ? v : d;
+  }
+  return v;
+};
+const toDocs = (values = []) => {
+  const [head = [], ...rows] = values;
+  if (!head.length || head[0] === "(খালি)") return [];
+  return rows.map((r) => {
+    const d = {};
+    head.forEach((k, i) => {
+      const v = uncell(r[i]);
+      if (v !== undefined && k) d[k] = v;
+    });
+    return d;
+  });
+};
+const SAVED_AT = /সর্বশেষ হালনাগাদ: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/;
+/**
+ * কয়েকটি কালেকশন শিট থেকে পড়া: { at (শিট শেষ কবে হালনাগাদ), docs: { name: [...] } }।
+ * names: "rbcDatabase"-এর কালেকশনের নাম (যেমন "fundEntries")।
+ */
+async function readCollections(names) {
+  const ranges = [`'${INDEX}'!A2`, ...names.map((n) => `'${tabTitle(n)}'`)];
+  const q = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join("&");
+  const j = await call(`/${sheetIdOf()}/values:batchGet?${q}&valueRenderOption=UNFORMATTED_VALUE&majorDimension=ROWS`);
+  const vr = j.valueRanges || [];
+  const stamp = String(vr[0]?.values?.[0]?.[0] || "").match(SAVED_AT);
+  const docs = {};
+  names.forEach((n, i) => {
+    docs[n] = toDocs(vr[i + 1]?.values || []);
+  });
+  return { at: stamp ? new Date(`${stamp[1].replace(" ", "T")}+06:00`) : null, docs };
+}
+
 let journalReady = false;
 /** পরিবর্তনের খাতায় নতুন লাইন যোগ (সবচেয়ে নিচে)। */
 async function appendJournal(rows) {
@@ -360,4 +409,4 @@ async function backupToSheets() {
   return { ...r, sheetUrl: sheetUrl() };
 }
 
-module.exports = { backupToSheets, writeCollections, appendJournal, allKeys, enabled, readKey, sheetUrl, titleOf, toTable, cell, when, SKIP, DATABASES };
+module.exports = { backupToSheets, writeCollections, readCollections, toDocs, uncell, appendJournal, allKeys, enabled, readKey, sheetUrl, titleOf, toTable, cell, when, SKIP, DATABASES };

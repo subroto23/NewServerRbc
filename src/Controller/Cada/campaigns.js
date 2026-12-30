@@ -224,4 +224,20 @@ const deleteCampaign = async (req, res, next) => {
   }
 };
 
-module.exports = { ensureCampaigns, currentCampaign, resolveCampaign, assertOpen, isManager, titleOf, stats, NUM, readFields, assertUnique, listCampaigns, createCampaign, updateCampaign, deleteCampaign };
+/**
+ * GET /cada/campaigns/:id/card — শেয়ার করা লিংকের প্রিভিউ (og ট্যাগ) এর জন্য: শুধু নাম আর মোট হিসাব।
+ * লগইন লাগে না, তাই কারো নাম বা টাকা আলাদা করে দেখায় না; প্রণামী পাতায় দেখানো (published) তালিকা ছাড়া কিছু দেয় না।
+ */
+const campaignCard = async (req, res, next) => {
+  try {
+    const c = await pronamiCampaigns.findOne({ _id: new ObjectId(req.params.id) }, { projection: { name: 1, year: 1, published: 1, status: 1 } });
+    if (!c || c.published === false) throw createHttpError(404, "তালিকাটি পাওয়া যায়নি");
+    const [t] = await Cada.aggregate([{ $match: { campaignId: c._id } }, { $group: { _id: null, count: { $sum: 1 }, fixed: { $sum: NUM("fixedTk") }, paid: { $sum: NUM("paidTk") } } }]).toArray();
+    res.set("Cache-Control", "public, max-age=300");
+    return handleSuccess(res, { message: "তালিকা", payload: { _id: c._id, title: titleOf(c), status: c.status, count: t?.count || 0, fixed: t?.fixed || 0, paid: t?.paid || 0 } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports = { ensureCampaigns, campaignCard, currentCampaign, resolveCampaign, assertOpen, isManager, titleOf, stats, NUM, readFields, assertUnique, listCampaigns, createCampaign, updateCampaign, deleteCampaign };

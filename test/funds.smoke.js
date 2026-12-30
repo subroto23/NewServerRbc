@@ -277,7 +277,7 @@ const ROOT = path.join(__dirname, "..");
   r = await call("POST", `${F2}/pledges/${sunil}/pay`, { amount: 10, holder: "বাদল" }, asst); check("assistant always holds himself", r.data.payload.holder === "asst", r.data.payload);
   r = await call("GET", F2, null, mgr); check("holder balance follows pronami", (r.data.payload.holders.find((h) => h.name === "বাদল")?.balance || 0) === badolBefore + 150, r.data.payload.holders);
   r = await call("GET", `${F2}/pledges/${sunil}/receipt?pay=${payB._id}`, null, asst);
-  { const rc = r.data.payload; check("receipt has event, dhorjo, history up to this payment, holder", r.s === 200 && rc.event === "কালী পূজা ২০২৭" && rc.fixed === 1000 && rc.payment.amount === 150 && rc.payment.holder === "বাদল" && rc.payment.paidBefore === 600 && rc.payment.paidAfter === 750 && rc.history.length === 4 && rc.payment.holderAfter === badolBefore + 150, rc); }
+  { const rc = r.data.payload; check("receipt has event, dhorjo, history up to this payment, holder (no hand balance)", r.s === 200 && rc.event === "কালী পূজা ২০২৭" && rc.fixed === 1000 && rc.payment.amount === 150 && rc.payment.holder === "বাদল" && rc.payment.paidBefore === 600 && rc.payment.paidAfter === 750 && rc.history.length === 4 && rc.payment.holderAfter === undefined && rc.payment.holderBefore === undefined, rc); }
   r = await call("PATCH", `${F2}/pledges/${sunil}/payments/${payB._id}`, { holder: "রতন" }, asst); check("assistant cannot move holder", r.s === 403, r.data);
   r = await call("PATCH", `${F2}/pledges/${sunil}/payments/${payB._id}`, { holder: "রতন" }, mgr); check("manager moves holder", r.s === 200 && r.data.payload.holder === "রতন", r.data);
   r = await call("GET", F2, null, mgr); check("money moved to new holder", r.data.payload.holders.find((h) => h.name === "রতন")?.balance === 150, r.data.payload.holders);
@@ -312,6 +312,44 @@ const ROOT = path.join(__dirname, "..");
   check("pronami page subtract", r.s === 201 && (await db.Cada.findOne({ _id: nm._id })).paidTk === 200, r.data);
   r = await call("DELETE", `/cada/details/${nm._id}`, null, boss); check("cannot delete a name holding money", r.s === 409, r.data);
   r = await call("POST", "/cada/details/create", { campaignId: camp2, name: "নতুন মানুষ", fixedTk: 1 }, boss); check("duplicate name is a clear 409", r.s === 409, r.data);
+
+  // দোকানে বাকি: বাকিতে কেনা (খরচ, কিন্তু কারো হাত থেকে টাকা যায় না), শোধ (হাত থেকে যায়), কোন দোকানে কত বাকি, কে কত পাবে
+  r = await call("POST", "/api/v1/funds", { title: "দোকান পরীক্ষা ২০২৭", openingBalance: 2000, openingHolder: "mgr", visibility: "public", managers: ["mgr@rbc.com"], assistants: ["asst@rbc.com"] }, boss);
+  { const F4 = `/api/v1/funds/${r.data.payload._id}`;
+    r = await call("POST", `${F4}/entries`, { kind: "credit", amount: 1200, party: "  রহমান   স্টোর ", category: "ডেকোরেশন", via: "রাজু" }, asst);
+    check("assistant records shop credit (pending)", r.s === 201 && r.data.payload.status === "pending" && r.data.payload.party === "রহমান স্টোর" && r.data.payload.via === "রাজু" && r.data.payload.holder === "asst", r.data);
+    const cr = r.data.payload._id;
+    r = await call("POST", `${F4}/entries`, { kind: "settle", amount: 100, party: "রহমান স্টোর" }, mgr); check("cannot settle unapproved credit", r.s === 400, r.data);
+    r = await call("POST", `${F4}/entries`, { kind: "credit", amount: 50 }, mgr); check("credit needs shop name", r.s === 400, r.data);
+    await call("POST", `${F4}/review`, { ids: [cr], action: "approve" }, mgr);
+    r = await call("GET", F4, null, mgr); let o4 = r.data.payload;
+    check("credit is expense, cash untouched", o4.totals.expense === 1200 && o4.totals.cash === 2000 && o4.totals.shopDue === 1200 && o4.totals.net === 800, o4.totals);
+    check("shop list + who brought it", o4.shops[0]?.name === "রহমান স্টোর" && o4.shops[0].due === 1200 && o4.shops[0].by.includes("রাজু"), o4.shops);
+    check("payables list shop", o4.payables.some((p) => p.type === "shop" && p.amount === 1200), o4.payables);
+    check("by category", o4.byCategory.find((c) => c.label === "ডেকোরেশন")?.amount === 1200, o4.byCategory);
+    check("credit not in anyone's hand", !o4.holders.some((h) => h.name === "asst") && o4.holders.find((h) => h.name === "mgr")?.balance === 2000, o4.holders);
+    r = await call("POST", `${F4}/entries`, { kind: "settle", amount: 1500, party: "রহমান স্টোর" }, mgr); check("cannot settle more than due", r.s === 400, r.data);
+    r = await call("POST", `${F4}/entries`, { kind: "settle", amount: 700, party: "রহমান স্টোর", holder: "mgr" }, mgr); check("manager settles part", r.s === 201 && r.data.payload.status === "approved", r.data);
+    r = await call("POST", `${F4}/entries`, { kind: "settle", amount: 500, party: "রহমান  স্টোর" }, asst); check("assistant settle pending", r.s === 201 && r.data.payload.status === "pending", r.data);
+    r = await call("POST", `${F4}/entries`, { kind: "settle", amount: 1, party: "রহমান স্টোর" }, mgr); check("pending settle counts (no double pay)", r.s === 400, r.data);
+    r = await call("GET", F4, null, mgr); o4 = r.data.payload;
+    check("settle: cash out, not a new expense", o4.totals.expense === 1200 && o4.totals.cash === 1300 && o4.totals.shopDue === 500 && o4.holders.find((h) => h.name === "mgr")?.balance === 1300, o4.totals);
+    r = await call("GET", "/api/v1/funds", null, mgr); { const e4 = r.data.payload.find((x) => x.title === "দোকান পরীক্ষা ২০২৭"); check("fund list totals know credit/settle", e4?.totals.expense === 1200 && e4.totals.cash === 1300, e4?.totals); }
+    // একজনের হাতের টাকার বিবরণী
+    r = await call("GET", `${F4}/statement?holder=mgr`, null, mgr);
+    { const st = r.data.payload; check("statement: opening, settle, running balance = hand", r.s === 200 && st.rows.length === 2 && st.rows[0].in === 2000 && st.rows[1].out === 700 && st.summary.balance === 1300, st); }
+    r = await call("GET", `${F4}/statement?holder=mgr`, null, asst); check("assistant cannot read others' statement", r.s === 403, r.data);
+    r = await call("GET", `${F4}/statement?holder=asst`, null, asst); check("assistant reads own (credit shown as info)", r.s === 200 && r.data.payload.rows.some((x) => x.kind === "credit" && x.in === 0 && x.out === 0) && r.data.payload.summary.balance === 0, r.data);
+    r = await call("GET", `${F4}/statement?holder=mgr`, null, stranger); check("outsider cannot read statement", r.s === 403, r.data);
+    r = await call("GET", `${F4}/statement?holder=mgr`); check("anonymous cannot read statement", r.s === 401, r.data);
+    // ক্যাশ মেলানো
+    r = await call("POST", `${F4}/cash-checks`, { holder: "mgr", counted: 1250 }, asst); check("assistant cannot record cash check", r.s === 403, r.data);
+    r = await call("POST", `${F4}/cash-checks`, { holder: "mgr", counted: "abc" }, mgr); check("bad counted amount refused", r.s === 400, r.data);
+    r = await call("POST", `${F4}/cash-checks`, { holder: "mgr", counted: 1250, note: "গুনে কম" }, mgr);
+    check("cash check stores expected/counted/diff", r.s === 201 && r.data.payload.expected === 1300 && r.data.payload.diff === -50, r.data);
+    r = await call("GET", F4, null, mgr); check("team sees cash checks; money unchanged", r.data.payload.cashChecks?.[0]?.diff === -50 && r.data.payload.totals.cash === 1300, r.data.payload.cashChecks);
+    r = await call("GET", F4); check("public does not see cash checks", r.s === 200 && r.data.payload.cashChecks === undefined, r.data.payload.cashChecks);
+    r = await call("GET", `${F4}/statement?holder=mgr`, null, mgr); check("statement shows its checks", r.data.payload.checks?.[0]?.counted === 1250, r.data.payload.checks); }
 
   // চিরতরে মুছে ফেলা: কোথাও দেখা যায় না, ফেরানোও যায় না
   r = await call("POST", `${F2}/purge`, {}, mgr); check("only super admin purges", r.s === 403, r);

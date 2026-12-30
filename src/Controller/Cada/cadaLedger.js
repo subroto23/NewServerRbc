@@ -157,7 +157,7 @@ const buildReceipt = async (cadaId, payId) => {
     fixed,
     paidNow: paid,
     payment: pay
-      ? { ...row(pay), paidBefore: pay.paidBefore !== undefined ? toNumber(pay.paidBefore) : round2(paidAfter - toNumber(pay.amount)), paidAfter, due: Math.max(0, round2(fixed - paidAfter)), holderBefore: pay.holderBefore ?? null, holderAfter: pay.holderAfter ?? null }
+      ? { ...row(pay), paidBefore: pay.paidBefore !== undefined ? toNumber(pay.paidBefore) : round2(paidAfter - toNumber(pay.amount)), paidAfter, due: Math.max(0, round2(fixed - paidAfter)) }
       : null,
     history: upto.map(row),
     printedAt: new Date(),

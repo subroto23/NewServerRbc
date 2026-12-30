@@ -165,11 +165,15 @@ const fake = http.createServer((req, res) => {
   r = await call("GET", F, null, boss); const sunil = r.data.payload.pledges.find((p) => p.name === "সুনীল দাস")._id;
   await call("POST", `${F}/pledges/${sunil}/pay`, { amount: 200, holder: "বাদল" }, boss);
   await call("POST", `${F}/entries`, { kind: "expense", amount: 150, category: "ধূপ", holder: "বাদল" }, boss);
+  await call("POST", `${F}/entries`, { kind: "credit", amount: 900, party: "মা স্টোর", category: "ফুল", via: "রাজু" }, boss);
+  await call("POST", `${F}/entries`, { kind: "settle", amount: 400, party: "মা স্টোর", holder: "বাদল" }, boss);
+  await call("POST", `${F}/cash-checks`, { holder: "বাদল", counted: 0, note: "পরীক্ষা" }, boss);
   await call("PATCH", "/cada/campaigns/" + camp, { published: true }, boss);
   st = await settle();
   const live = (await call("GET", F, null, boss)).data.payload;
   const liveList = (await call("GET", "/api/v1/funds", null, boss)).data.payload;
   const liveCadas = (await call("GET", `/cada/details?campaign=${camp}`, null, boss)).data.payload;
+  const liveSt = (await call("GET", `${F}/statement?holder=${encodeURIComponent("বাদল")}`, null, boss)).data.payload;
   await rs.stop();
   db.markDown();
   r = await call("GET", F, null, boss);
@@ -178,6 +182,11 @@ const fake = http.createServer((req, res) => {
   check("db down: same totals", JSON.stringify(fb?.totals) === JSON.stringify(live.totals), { fb: fb?.totals, live: live.totals });
   check("db down: same holders", JSON.stringify(fb?.holders) === JSON.stringify(live.holders), { fb: fb?.holders, live: live.holders });
   check("db down: same pledges paid/due", JSON.stringify(fb?.pledges.map((p) => [p.name, p.amount, p.paid, p.due])) === JSON.stringify(live.pledges.map((p) => [p.name, p.amount, p.paid, p.due])), fb?.pledges);
+  check("db down: same shop dues, payables, categories", JSON.stringify([fb?.shops, fb?.payables, fb?.byCategory]) === JSON.stringify([live.shops, live.payables, live.byCategory]) && live.shops[0]?.due === 500, { fb: fb?.shops, live: live.shops });
+  check("db down: cash checks kept", JSON.stringify(fb?.cashChecks?.map((c) => [c.holder, c.expected, c.counted, c.diff])) === JSON.stringify(live.cashChecks.map((c) => [c.holder, c.expected, c.counted, c.diff])) && live.cashChecks.length === 1, fb?.cashChecks);
+  r = await call("GET", `${F}/statement?holder=${encodeURIComponent("বাদল")}`, null, boss);
+  check("db down: same statement", r.s === 200 && r.data.fromBackup && JSON.stringify(r.data.payload.rows.map((x) => [x.kind, x.in, x.out, x.balance])) === JSON.stringify(liveSt.rows.map((x) => [x.kind, x.in, x.out, x.balance])) && r.data.payload.summary.balance === liveSt.summary.balance, { fb: r.data.payload?.rows, live: liveSt.rows });
+  r = await call("GET", `${F}/statement?holder=${encodeURIComponent("বাদল")}`, null, user); check("db down: statement permission still applies", r.s === 403, r.s);
   r = await call("GET", "/api/v1/funds", null, boss);
   check("db down: fund list same", r.s === 200 && JSON.stringify(r.data.payload.map((e) => [e._id, e.totals])) === JSON.stringify(liveList.map((e) => [e._id, e.totals])), r.data);
   r = await call("GET", `/cada/details?campaign=${camp}`, null, boss);

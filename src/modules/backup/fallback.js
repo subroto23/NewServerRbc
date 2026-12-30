@@ -1,7 +1,7 @@
 /**
  * ডাটাবেজ (MongoDB) সাময়িক বন্ধ থাকলে Google Sheet-এর ব্যাকআপ থেকে শুধু দেখার সুযোগ।
  *
- * - শুধু পড়া (GET): তহবিলের তালিকা ও পুরো হিসাব, প্রণামীর তালিকাগুলো ও নামের তালিকা।
+ * - শুধু পড়া (GET): তহবিলের তালিকা ও পুরো হিসাব, একজনের হাতের টাকার বিবরণী, প্রণামীর তালিকাগুলো ও নামের তালিকা।
  *   হিসাব একই কোড দিয়ে হয় (funds controller-এর buildOverview/listPayload/mapLinked), তাই অঙ্ক কখনো আলাদা হয় না।
  * - লেখা (জমা, খরচ, বদল, মোছা) তখন বন্ধ থাকে, স্পষ্ট বার্তা যায়। কারণ: শিটে লিখে পরে ডাটাবেজে মেলাতে গেলে
  *   একই টাকা দুবার ওঠা বা হারিয়ে যাওয়ার ঝুঁকি থাকে; আর্থিক হিসাবে সেটা চলে না।
@@ -88,8 +88,8 @@ async function fundList(req) {
   return { payload: f.listPayload(visible, user, sumRows, pendRows), at };
 }
 
-/** একটি ইভেন্টের পুরো হিসাব (GET /api/v1/funds/:id) */
-async function fundOverview(req, id) {
+/** একটি ইভেন্টের সব তথ্য শিট থেকে (ডাটাবেজের overview-র মতো একই বাছাই)। */
+async function fundData(req, id) {
   const f = require("../funds/controller");
   const { docs, at } = await load(NEED.fund);
   const user = userOf(req, docs.auth);
@@ -112,7 +112,24 @@ async function fundOverview(req, id) {
     const pays = docs.cadaPayments.filter((p) => ids.has(sid(p.cadaId)));
     linked = f.mapLinked(event, campaign, people, pays);
   }
+  return { f, user, event, me, entries, items, pledges, linked, pending, at };
+}
+
+/** একটি ইভেন্টের পুরো হিসাব (GET /api/v1/funds/:id) */
+async function fundOverview(req, id) {
+  const { f, event, me, entries, items, pledges, linked, pending, at } = await fundData(req, id);
   return { payload: f.buildOverview(event, me, entries, items, pledges, linked, pending), at };
+}
+
+/** একজনের হাতের টাকার বিবরণী (GET /api/v1/funds/:id/statement?holder=) */
+async function fundStatement(req, id) {
+  const { f, user, event, me, entries, linked, at } = await fundData(req, id);
+  try {
+    f.statementAccess(me, user, req.query.holder);
+  } catch (e) {
+    throw fail(e.status || 403, e.message);
+  }
+  return { payload: f.buildStatement(event, entries.concat(linked.entries), req.query.holder), at };
 }
 
 const title = (c) => `${c.name} ${String(c.year).replace(/\d/g, (d) => "০১২৩৪৫৬৭৮৯"[d])}`;
@@ -164,6 +181,8 @@ const route = (req) => {
   if (p === "/api/v1/funds") return () => fundList(req);
   const m = p.match(/^\/api\/v1\/funds\/([a-f0-9]{24})$/i);
   if (m && OID.test(m[1])) return () => fundOverview(req, m[1].toLowerCase());
+  const st = p.match(/^\/api\/v1\/funds\/([a-f0-9]{24})\/statement$/i);
+  if (st) return () => fundStatement(req, st[1].toLowerCase());
   if (p === "/cada/campaigns") return () => campaigns(req);
   if (p === "/cada/details" && !req.query.page && !req.query.limit) return () => cadas(req);
   return null;

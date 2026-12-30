@@ -24,6 +24,9 @@ const googleMeetRoute = require("./modules/googleMeet/route");
 const villagePeopleRoute = require("./modules/villagePeople/route");
 
 const { allowedOrigins } = require("./secret");
+// MongoDB-তে যা লেখা হয়, তা Google Sheet-এও যায় (কোনো controller বদলাতে হয় না)
+const sheetMirror = require("./modules/backup/mirror");
+sheetMirror.install(require("./Dbconfig/DatabaseConfig").client);
 const { securityHeaders, sanitizeInput, apiLimiter } = require("../Middleware/security");
 const { notFound, errorHandler } = require("../Middleware/errorHandler");
 
@@ -40,6 +43,7 @@ app.use((req, res, next) => {
   next();
 });
 app.use(securityHeaders);
+app.use(sheetMirror.context);
 app.use(
   cors({
     // Requests without an Origin header (mobile app, cron, server-to-server)

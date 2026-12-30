@@ -16,6 +16,8 @@ AuthRouter.param("id", validateObjectId);
 
 AuthRouter.post("/auth/create", authLimiter, UserAuthPostController);
 AuthRouter.get("/auth/single/user", VerifyToken, singleUsergetController);
+AuthRouter.get("/auth/username/check", VerifyToken, require("../../Controller/UserAuth/usernameController").checkUsername);
+AuthRouter.patch("/auth/username", VerifyToken, require("../../Controller/UserAuth/usernameController").setUsername);
 AuthRouter.get("/auth/user", requireRole(ACCESS.admin), UsergetController);
 AuthRouter.get("/auth/user/:id", requireRole(ACCESS.admin), UsergetIdController);
 AuthRouter.patch("/auth/user/update/:id", requireRole(ACCESS.admin), UserPatchController);

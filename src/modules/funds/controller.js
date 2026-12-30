@@ -26,6 +26,10 @@ const Entries = db.collection("fundEntries");
 const Cada = db.collection("cadas");
 const CadaPayments = db.collection("cadaPayments");
 const Campaigns = db.collection("pronamiCampaigns");
+// তৈরি ফর্দ: পূজা অনুযায়ী দল ও জিনিসের তালিকা, সব তহবিলে বাছাই করে যোগ করা যায়; ওয়েবসাইট থেকেই বাড়ানো-বদলানো যায়
+const Catalog = db.collection("fundCatalog");
+const Accounts = db.collection("auth");
+const { normalize: normUser } = require("../../lib/username");
 
 const KINDS = ["income", "expense", "advance", "refund", "out", "handover"];
 // পরিমাণের একক: ওজন গ্রামে, তরল মিলিলিটারে যোগ হয় (১ কেজি + ৫০০ গ্রাম = ১.৫ কেজি)
@@ -48,12 +52,39 @@ const email = (v) => s(v, 200).toLowerCase();
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka" }).format(new Date());
 const who = (req) => ({ email: req.user?.email || "", name: req.user?.name || req.user?.email || "" });
 
-const people = (list, max = 30) =>
-  (Array.isArray(list) ? list : [])
-    .slice(0, max)
-    .map((p) => (typeof p === "string" ? { email: email(p), name: "" } : { email: email(p?.email), name: s(p?.name, 120) }))
-    .filter((p) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email))
+/**
+ * টিমের মানুষ: ইউজারনেম দিয়ে (যেমন "suman" বা "@suman")। পুরনো তথ্যের জন্য ইমেইলও চলে।
+ * অ্যাকাউন্ট খুঁজে নাম ও ইমেইল বসে; না পেলে কোন ইউজারনেমটি নেই তা জানানো হয়।
+ */
+const EMAIL_RX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// অ্যাকাউন্ট ছাড়া পুরনো সদস্যকে ইমেইল না দেখিয়ে চেনার জন্য
+const refOf = (mail) => require("crypto").createHash("sha256").update(String(mail || "")).digest("hex").slice(0, 16);
+const people = async (list, max = 30, existing = []) => {
+  const raw = (Array.isArray(list) ? list : []).slice(0, max).map((p) => {
+    if (p?.ref) {
+      const old = existing.find((x) => refOf(x.email) === p.ref);
+      return old ? { email: old.email, name: old.name || "" } : null;
+    }
+    if (typeof p === "string") return EMAIL_RX.test(p.trim()) ? { email: email(p) } : { username: normUser(p) };
+    if (p?.username) return { username: normUser(p.username) };
+    return { email: email(p?.email), name: s(p?.name, 120) };
+  }).filter((p) => p && (p.username || p.email));
+  const names = raw.filter((p) => p.username).map((p) => p.username);
+  const mails = raw.filter((p) => !p.username && p.email).map((p) => p.email);
+  const found = names.length || mails.length
+    ? await Accounts.find({ $or: [{ username: { $in: names } }, { email: { $in: mails } }] }, { projection: { email: 1, name: 1, username: 1 } }).toArray()
+    : [];
+  const missing = names.filter((u) => !found.some((a) => a.username === u));
+  if (missing.length) throw createHttpError(400, `${missing.map((u) => `@${u}`).join(", ")} নামে কোনো অ্যাকাউন্ট নেই`);
+  return raw
+    .map((p) => {
+      const a = found.find((x) => (p.username ? x.username === p.username : x.email === p.email));
+      if (a) return { email: a.email, name: s(a.name, 120), username: a.username || "" };
+      return EMAIL_RX.test(p.email || "") ? { email: p.email, name: p.name || "", username: "" } : null;
+    })
+    .filter(Boolean)
     .filter((p, i, a) => a.findIndex((x) => x.email === p.email) === i);
+};
 
 const committee = (list) =>
   (Array.isArray(list) ? list : [])
@@ -109,7 +140,7 @@ const LABELS = {
 const show = (v) => {
   if (v === null || v === undefined || v === "") return "";
   if (v instanceof ObjectId) return String(v);
-  if (Array.isArray(v)) return v.map((x) => (typeof x === "object" ? x.name || x.email || JSON.stringify(x) : x)).join(", ");
+  if (Array.isArray(v)) return v.map((x) => (typeof x === "object" ? (x.username ? `${x.name || ""} @${x.username}`.trim() : x.name || (x.email ? x.email.split("@")[0] : "") || JSON.stringify(x)) : x)).join(", ");
   if (typeof v === "object") return JSON.stringify(v);
   return v;
 };
@@ -225,6 +256,22 @@ const computeTotals = (event, entries, items, pledges) => {
   };
 };
 
+const teamView = (p, me) => ({
+  name: p.name || (p.username ? `@${p.username}` : p.email ? p.email.split("@")[0] : ""),
+  ...(me.member ? { username: p.username || "", ...(p.username ? {} : { noAccount: true, ref: refOf(p.email) }) } : {}),
+});
+/** টিমের নাম/ইউজারনেম অ্যাকাউন্ট থেকে নতুন করে (কেউ নিজের ইউজারনেম বা নাম বদলালে এখানেও বদলায়)। */
+const freshTeam = async (event) => {
+  const all = [...(event.managers || []), ...(event.assistants || [])];
+  if (!all.length) return event;
+  const accts = await Accounts.find({ email: { $in: all.map((p) => p.email) } }, { projection: { email: 1, name: 1, username: 1 } }).toArray();
+  const fix = (p) => {
+    const a = accts.find((x) => x.email === p.email);
+    return a ? { ...p, name: a.name || p.name, username: a.username || "" } : { ...p, username: "" };
+  };
+  return { ...event, managers: (event.managers || []).map(fix), assistants: (event.assistants || []).map(fix) };
+};
+
 const publicEvent = (event, me) => ({
   _id: event._id,
   title: event.title,
@@ -239,14 +286,15 @@ const publicEvent = (event, me) => ({
   campaignId: event.campaignId || null,
   campaign: event.campaign || null,
   committee: event.committee || [],
-  managers: (event.managers || []).map((p) => ({ name: p.name, ...(me.member ? { email: p.email } : {}) })),
-  assistants: (event.assistants || []).map((p) => ({ name: p.name, ...(me.member ? { email: p.email } : {}) })),
+  // ইমেইল কাউকে দেখানো হয় না; টিমের সদস্যরা ইউজারনেম দেখেন
+  managers: (event.managers || []).map((p) => teamView(p, me)),
+  assistants: (event.assistants || []).map((p) => teamView(p, me)),
   updatedAt: event.updatedAt,
   history: safeHistory(event.history, me),
 });
 
 // ---------- ইভেন্ট ----------
-const readEventBody = (b, partial) => {
+const readEventBody = async (b, partial, event = {}) => {
   const out = {};
   if (!partial || b.title !== undefined) {
     out.title = s(b.title, 160);
@@ -263,15 +311,16 @@ const readEventBody = (b, partial) => {
   }
   if (b.openingHolder !== undefined) out.openingHolder = s(b.openingHolder, 120);
   if (b.campaignId !== undefined) out.campaignId = b.campaignId ? oid(String(b.campaignId)) : null;
-  if (b.managers !== undefined) out.managers = people(b.managers);
-  if (b.assistants !== undefined) out.assistants = people(b.assistants, 60);
+  const known = [...(event.managers || []), ...(event.assistants || [])];
+  if (b.managers !== undefined) out.managers = await people(b.managers, 30, known);
+  if (b.assistants !== undefined) out.assistants = await people(b.assistants, 60, known);
   if (b.committee !== undefined) out.committee = committee(b.committee);
   return out;
 };
 
 const createEvent = async (req, res, next) => {
   try {
-    const body = readEventBody(req.body || {}, false);
+    const body = await readEventBody(req.body || {}, false);
     await checkCampaign(body);
     const doc = {
       description: "", place: "", startDate: "", endDate: "", status: "active", visibility: "public", openingBalance: 0,
@@ -280,7 +329,10 @@ const createEvent = async (req, res, next) => {
       createdBy: who(req), createdAt: new Date(), updatedAt: new Date(),
     };
     doc.history = [trace(req, "create")];
-    if (!doc.managers.length) doc.managers = [{ email: req.user.email.toLowerCase(), name: req.user.name || "" }];
+    if (!doc.managers.length) {
+      const a = await Accounts.findOne({ email: req.user.email.toLowerCase() }, { projection: { username: 1 } });
+      doc.managers = [{ email: req.user.email.toLowerCase(), name: req.user.name || "", username: a?.username || "" }];
+    }
     doc.assistants = doc.assistants.filter((a) => !doc.managers.some((m) => m.email === a.email));
     const r = await Events.insertOne(doc);
     res.status(201).send({ success: true, payload: { _id: r.insertedId, ...doc } });
@@ -298,7 +350,7 @@ const checkCampaign = async (body) => {
 const updateEvent = async (req, res, next) => {
   try {
     const { event } = await needManager(req);
-    const body = readEventBody(req.body || {}, true);
+    const body = await readEventBody(req.body || {}, true, event);
     if (req.body?.campaignId !== undefined && !body.campaignId && req.body.campaignId) throw createHttpError(400, "ভুল প্রণামী তালিকা");
     await checkCampaign(body);
     if (body.managers && !body.managers.length) throw createHttpError(400, "অন্তত একজন ম্যানেজার রাখুন");
@@ -406,10 +458,11 @@ const campaignOptions = async (req, res, next) => {
 /** GET /funds/:id — ড্যাশবোর্ডের সব তথ্য একবারে (লাইভ দেখার জন্য বারবার ডাকা হয়)। */
 const overview = async (req, res, next) => {
   try {
-    const { event, me } = await needView(req);
+    const { event: raw, me } = await needView(req);
+    const event = await freshTeam(raw);
     const [entries, items, pledges] = await Promise.all([
       Entries.find({ eventId: event._id, status: "approved" }).toArray(),
-      Items.find({ eventId: event._id }).sort({ order: 1, createdAt: 1 }).toArray(),
+      Items.find({ eventId: event._id, removed: { $ne: true } }).sort({ order: 1, createdAt: 1 }).toArray(),
       Pledges.find({ eventId: event._id }).sort({ name: 1 }).toArray(),
     ]);
     const linked = await linkedPronami(event);
@@ -486,14 +539,14 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
   if (kind === "expense" || kind === "advance") {
     if (b.itemId) {
       e.itemId = oid(b.itemId);
-      const it = e.itemId && (await Items.findOne({ _id: e.itemId, eventId: event._id }));
+      const it = e.itemId && (await Items.findOne({ _id: e.itemId, eventId: event._id, removed: { $ne: true } }));
       if (!it) throw createHttpError(400, "খাতটি পাওয়া যায়নি");
       e.category = it.name;
     } else {
       e.category = s(b.category, 120);
       // ফর্দে একই নামের খাত থাকলে নিজে থেকে সেই খাতে যুক্ত হয়
       if (e.category) {
-        const it = await Items.findOne({ eventId: event._id, name: new RegExp(`^${escRx(e.category)}$`, "i") });
+        const it = await Items.findOne({ eventId: event._id, removed: { $ne: true }, name: new RegExp(`^${escRx(e.category)}$`, "i") });
         if (it) Object.assign(e, { itemId: it._id, category: it.name });
       }
     }
@@ -646,17 +699,19 @@ const review = async (req, res, next) => {
 };
 
 // ---------- ফর্দ / খাত ----------
+const GENERAL = "সাধারণ";
+const sameName = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
 const readItem = (b) => {
   const name = s(b.name, 120);
   if (!name) throw createHttpError(400, "খাতের নাম দিন");
-  const qty = b.qty === "" || b.qty === undefined ? null : money(b.qty);
-  const unitPrice = b.unitPrice === "" || b.unitPrice === undefined ? null : money(b.unitPrice);
-  let budget = b.budget === "" || b.budget === undefined ? null : money(b.budget);
+  const qty = b.qty === "" || b.qty === undefined || b.qty === null ? null : money(b.qty);
+  const unitPrice = b.unitPrice === "" || b.unitPrice === undefined || b.unitPrice === null ? null : money(b.unitPrice);
+  let budget = b.budget === "" || b.budget === undefined || b.budget === null ? null : money(b.budget);
   if ([qty, unitPrice, budget].some((v) => Number.isNaN(v))) throw createHttpError(400, "সংখ্যা সঠিক নয়");
   if (budget === null && qty !== null && unitPrice !== null) budget = Math.round(qty * unitPrice * 100) / 100;
   return {
     name,
-    group: s(b.group, 80),
+    group: s(b.group, 80) || GENERAL,
     qty,
     unit: s(b.unit, 30),
     unitPrice,
@@ -664,31 +719,228 @@ const readItem = (b) => {
     note: s(b.note, 500),
     done: Boolean(b.done),
     order: Number.isFinite(Number(b.order)) ? Number(b.order) : 0,
+    catalogId: b.catalogId ? oid(String(b.catalogId)) : null,
   };
 };
+/**
+ * POST /funds/:id/items — এক বা অনেকগুলো খাত। ফর্দে একই নামের খাত আগে থেকে থাকলে আবার যোগ হয় না:
+ * একটি দিলে জানানো হয় "আগে থেকেই আছে", অনেকগুলো দিলে সেগুলো বাদ দিয়ে বাকিগুলো যোগ হয়।
+ * saveToCatalog: true দিলে নতুন জিনিসটি তৈরি ফর্দের তালিকাতেও থাকে (পরের বার বাছাই করা যাবে)।
+ */
 const createItem = async (req, res, next) => {
   try {
     const { event } = await needMember(req);
-    const list = Array.isArray(req.body?.items) ? req.body.items.slice(0, 200) : [req.body || {}];
-    const docs = list.map((b, i) => ({ eventId: event._id, ...readItem({ order: Date.now() + i, ...b }), createdBy: who(req), createdAt: new Date(), history: [trace(req, "create")] }));
-    await Items.insertMany(docs);
-    res.status(201).send({ success: true, payload: docs });
+    const single = !Array.isArray(req.body?.items);
+    const list = single ? [req.body || {}] : req.body.items.slice(0, 300);
+    const have = await Items.find({ eventId: event._id, removed: { $ne: true } }, { projection: { name: 1, group: 1 } }).toArray();
+    const docs = [];
+    const skipped = [];
+    list.forEach((b, i) => {
+      const it = readItem({ order: Date.now() + i, ...b });
+      const dup = have.find((x) => sameName(x.name, it.name)) || docs.find((x) => sameName(x.name, it.name));
+      if (dup) return skipped.push({ name: it.name, group: dup.group || GENERAL });
+      docs.push({ eventId: event._id, ...it, createdBy: who(req), createdAt: new Date(), history: [trace(req, "create")] });
+    });
+    if (single && skipped.length) throw createHttpError(409, `"${skipped[0].name}" ফর্দে আগে থেকেই আছে (${skipped[0].group})`);
+    if (docs.length) await Items.insertMany(docs);
+    if (req.body?.saveToCatalog && docs.length) {
+      await addToCatalog(req, docs.map((d) => ({ list: s(req.body.list, 80) || DEFAULT_LIST, group: d.group, name: d.name, unit: d.unit, qty: d.qty, price: d.qty && d.unitPrice ? d.unitPrice * d.qty : d.budget })), { quiet: true });
+    }
+    res.status(201).send({ success: true, payload: docs, skipped });
   } catch (e) {
     next(e);
   }
 };
+const loadItem = async (req, event) => {
+  const id = oid(req.params.iid);
+  const old = id && (await Items.findOne({ _id: id, eventId: event._id, removed: { $ne: true } }));
+  if (!old) throw createHttpError(404, "খাতটি পাওয়া যায়নি");
+  return old;
+};
 const updateItem = async (req, res, next) => {
   try {
     const { event } = await needMember(req);
-    const id = oid(req.params.iid);
-    const old = id && (await Items.findOne({ _id: id, eventId: event._id }));
-    if (!old) throw createHttpError(404, "খাতটি পাওয়া যায়নি");
+    const old = await loadItem(req, event);
     const set = readItem({ ...old, ...req.body });
+    if (!sameName(set.name, old.name)) {
+      const dup = await Items.findOne({ eventId: event._id, removed: { $ne: true }, _id: { $ne: old._id }, name: new RegExp(`^${escRx(set.name)}$`, "i") });
+      if (dup) throw createHttpError(409, `"${set.name}" নামে আরেকটি খাত আগে থেকেই আছে`);
+    }
     const changes = diff(old, set);
     if (!changes.length) return res.send({ success: true, payload: old });
-    await Items.updateOne({ _id: id }, { $set: { ...set, updatedAt: new Date(), updatedBy: who(req) }, $push: { history: trace(req, "update", changes) } });
-    if (set.name !== old.name) await Entries.updateMany({ itemId: id }, { $set: { category: set.name } });
+    await Items.updateOne({ _id: old._id }, { $set: { ...set, updatedAt: new Date(), updatedBy: who(req) }, $push: { history: trace(req, "update", changes) } });
+    if (set.name !== old.name) await Entries.updateMany({ itemId: old._id }, { $set: { category: set.name } });
     res.send({ success: true, payload: { ...old, ...set } });
+  } catch (e) {
+    next(e);
+  }
+};
+/** DELETE /funds/:id/items/:iid — ভুল করে যোগ হওয়া খাত সরানো। খরচ লেখা থাকলে সরানো যায় না; ইতিহাস থেকে যায়। */
+const removeItem = async (req, res, next) => {
+  try {
+    const { event, me } = await needMember(req);
+    const old = await loadItem(req, event);
+    if (!me.manager && old.createdBy?.email !== req.user.email.toLowerCase()) throw createHttpError(403, "অন্যের যোগ করা খাত শুধু ম্যানেজার সরাতে পারেন");
+    const used = await Entries.countDocuments({ itemId: old._id, status: { $ne: "rejected" } });
+    if (used) throw createHttpError(409, `এই খাতে ${bnYear(used)}টি লেনদেন লেখা আছে, তাই সরানো যায় না`);
+    await Items.updateOne({ _id: old._id }, { $set: { removed: true, removedAt: new Date(), removedBy: who(req) }, $push: { history: trace(req, "remove") } });
+    res.send({ success: true, payload: { _id: old._id } });
+  } catch (e) {
+    next(e);
+  }
+};
+/** PATCH /funds/:id/groups { from, to } — ফর্দের একটি দলের নাম বদল (ম্যানেজার)। */
+const renameGroup = async (req, res, next) => {
+  try {
+    const { event } = await needManager(req);
+    const from = s(req.body?.from, 80) || GENERAL;
+    const to = s(req.body?.to, 80);
+    if (!to) throw createHttpError(400, "নতুন নাম দিন");
+    const r = await Items.updateMany(
+      { eventId: event._id, removed: { $ne: true }, ...(from === GENERAL ? { group: { $in: [GENERAL, "", null] } } : { group: from }) },
+      { $set: { group: to, updatedAt: new Date(), updatedBy: who(req) }, $push: { history: trace(req, "update", [{ field: "group", label: "দল", from, to }]) } },
+    );
+    res.send({ success: true, payload: { changed: r.modifiedCount } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+// ---------- তৈরি ফর্দ (সব তহবিলের জন্য একটি তালিকা) ----------
+const seed = require("./catalogSeed");
+const DEFAULT_LIST = seed.list;
+let seeded = false;
+/** তালিকা একেবারে খালি থাকলে ২০২৪-এর দুর্গাপূজার হিসাব দিয়ে শুরু। */
+const ensureSeed = async () => {
+  if (seeded) return;
+  if (!(await Catalog.estimatedDocumentCount())) {
+    const now = new Date();
+    await Catalog.insertMany(seed.rows.map(([group, name, qty, unit, price], order) => ({ list: seed.list, group, name, qty, unit, price, order, createdBy: { name: "২০২৪-এর হিসাব থেকে", email: "" }, createdAt: now })));
+  }
+  seeded = true;
+};
+/** তালিকায় যোগ করতে পারেন: সাইটের অ্যাডমিন বা কোনো তহবিলের টিমের যে কেউ। বদলাতে/সরাতে: অ্যাডমিন বা কোনো তহবিলের ম্যানেজার। */
+const catalogRole = async (req) => {
+  if (!req.user) throw createHttpError(401, "লগইন করা প্রয়োজন");
+  if (req.user.role === "admin") return { add: true, edit: true };
+  const e = req.user.email.toLowerCase();
+  const [mgr, member] = await Promise.all([Events.findOne({ "managers.email": e }, { projection: { _id: 1 } }), Events.findOne({ $or: [{ "managers.email": e }, { "assistants.email": e }] }, { projection: { _id: 1 } })]);
+  return { add: Boolean(member), edit: Boolean(mgr) };
+};
+const readCatalog = (b) => {
+  const name = s(b.name, 120);
+  if (!name) throw createHttpError(400, "জিনিসের নাম দিন");
+  const qty = b.qty === "" || b.qty === undefined || b.qty === null ? null : money(b.qty);
+  const price = b.price === "" || b.price === undefined || b.price === null ? null : money(b.price);
+  if (Number.isNaN(qty) || Number.isNaN(price)) throw createHttpError(400, "সংখ্যা সঠিক নয়");
+  return { list: s(b.list, 80) || DEFAULT_LIST, group: s(b.group, 80) || GENERAL, name, unit: s(b.unit, 30), qty, price };
+};
+const addToCatalog = async (req, list, { quiet = false } = {}) => {
+  const rows = list.map(readCatalog);
+  const lists = [...new Set(rows.map((r) => r.list))];
+  const have = await Catalog.find({ list: { $in: lists } }, { projection: { list: 1, name: 1, group: 1, order: 1 } }).toArray();
+  const maxOrder = have.reduce((m, x) => Math.max(m, Number(x.order) || 0), 0);
+  const docs = [];
+  const skipped = [];
+  rows.forEach((r, i) => {
+    const dup = have.find((x) => x.list === r.list && sameName(x.name, r.name)) || docs.find((x) => x.list === r.list && sameName(x.name, r.name));
+    if (dup) return skipped.push({ name: r.name, group: dup.group });
+    docs.push({ ...r, order: maxOrder + 1 + i, createdBy: who(req), createdAt: new Date() });
+  });
+  if (!quiet && rows.length === 1 && skipped.length) throw createHttpError(409, `"${skipped[0].name}" তালিকায় আগে থেকেই আছে (${skipped[0].group})`);
+  if (docs.length) await Catalog.insertMany(docs);
+  return { docs, skipped };
+};
+
+/** GET /funds/catalog — তৈরি ফর্দ: সব তালিকা, দল ও জিনিস; আর আমি কী করতে পারি। */
+const catalog = async (req, res, next) => {
+  try {
+    await ensureSeed();
+    const [items, can] = await Promise.all([Catalog.find({}, { projection: { createdBy: 0, history: 0 } }).sort({ list: 1, order: 1 }).limit(5000).toArray(), catalogRole(req)]);
+    const lists = [...new Set(items.map((i) => i.list))].sort((a, b) => (a === DEFAULT_LIST ? -1 : b === DEFAULT_LIST ? 1 : a.localeCompare(b)));
+    res.send({ success: true, payload: { lists, items, can, note: seed.note } });
+  } catch (e) {
+    next(e);
+  }
+};
+/** POST /funds/catalog — তালিকায় নতুন জিনিস (এক বা অনেক)। */
+const catalogAdd = async (req, res, next) => {
+  try {
+    if (!(await catalogRole(req)).add) throw createHttpError(403, "কোনো তহবিলের টিমে থাকলে তবেই তালিকায় যোগ করা যায়");
+    await ensureSeed();
+    const list = Array.isArray(req.body?.items) ? req.body.items.slice(0, 300) : [req.body || {}];
+    const r = await addToCatalog(req, list);
+    res.status(201).send({ success: true, payload: r.docs, skipped: r.skipped });
+  } catch (e) {
+    next(e);
+  }
+};
+const loadCatalog = async (req) => {
+  const can = await catalogRole(req);
+  if (!can.edit) throw createHttpError(403, "তালিকা বদলাতে পারেন অ্যাডমিন বা কোনো তহবিলের ম্যানেজার");
+  const id = oid(req.params.cid);
+  const old = id && (await Catalog.findOne({ _id: id }));
+  if (!old) throw createHttpError(404, "জিনিসটি তালিকায় পাওয়া যায়নি");
+  return old;
+};
+/** PATCH /funds/catalog/:cid */
+const catalogEdit = async (req, res, next) => {
+  try {
+    const old = await loadCatalog(req);
+    const set = readCatalog({ ...old, ...req.body });
+    if (!sameName(set.name, old.name) || set.list !== old.list) {
+      const dup = await Catalog.findOne({ list: set.list, _id: { $ne: old._id }, name: new RegExp(`^${escRx(set.name)}$`, "i") });
+      if (dup) throw createHttpError(409, `"${set.name}" তালিকায় আগে থেকেই আছে (${dup.group})`);
+    }
+    await Catalog.updateOne({ _id: old._id }, { $set: { ...set, updatedAt: new Date(), updatedBy: who(req) } });
+    res.send({ success: true, payload: { ...old, ...set } });
+  } catch (e) {
+    next(e);
+  }
+};
+/** DELETE /funds/catalog/:cid — শুধু তালিকা থেকে সরে; কোনো তহবিলের ফর্দে যোগ হয়ে থাকলে সেখানে থেকে যায়। */
+const catalogRemove = async (req, res, next) => {
+  try {
+    const old = await loadCatalog(req);
+    req.audit = { before: old, note: "তৈরি ফর্দ থেকে জিনিস সরানো" };
+    await Catalog.deleteOne({ _id: old._id });
+    res.send({ success: true, payload: { _id: old._id } });
+  } catch (e) {
+    next(e);
+  }
+};
+/** PATCH /funds/catalog-group { list, from, to } — তালিকার একটি দলের নাম বদল। */
+const catalogGroup = async (req, res, next) => {
+  try {
+    if (!(await catalogRole(req)).edit) throw createHttpError(403, "তালিকা বদলাতে পারেন অ্যাডমিন বা কোনো তহবিলের ম্যানেজার");
+    const list = s(req.body?.list, 80) || DEFAULT_LIST;
+    const from = s(req.body?.from, 80);
+    const to = s(req.body?.to, 80);
+    if (!from || !to) throw createHttpError(400, "দলের পুরনো ও নতুন নাম দিন");
+    const r = await Catalog.updateMany({ list, group: from }, { $set: { group: to, updatedAt: new Date(), updatedBy: who(req) } });
+    res.send({ success: true, payload: { changed: r.modifiedCount } });
+  } catch (e) {
+    next(e);
+  }
+};
+
+// ---------- টিমে যোগ করার জন্য মানুষ খোঁজা ----------
+/**
+ * GET /funds/people?q=sum — ইউজারনেম বা নাম দিয়ে অ্যাকাউন্ট খোঁজা (ইমেইল দেখানো হয় না)।
+ * শুধু সাইটের অ্যাডমিন বা কোনো তহবিলের ম্যানেজার খুঁজতে পারেন।
+ */
+const findPeople = async (req, res, next) => {
+  try {
+    if (!(await catalogRole(req)).edit) throw createHttpError(403, "শুধু অ্যাডমিন বা তহবিলের ম্যানেজার খুঁজতে পারেন");
+    const q = normUser(s(req.query.q, 60));
+    if (!q) return res.send({ success: true, payload: [] });
+    const rx = new RegExp(escRx(q), "i");
+    const list = await Accounts.find({ disabled: { $ne: true }, $or: [{ username: new RegExp(`^${escRx(q)}`, "i") }, { name: rx }] }, { projection: { username: 1, name: 1 } })
+      .limit(20)
+      .toArray();
+    const exact = list.find((a) => a.username === q);
+    const out = [...(exact ? [exact] : []), ...list.filter((a) => a !== exact)].filter((a) => a.username).slice(0, 8);
+    res.send({ success: true, payload: out.map((a) => ({ username: a.username, name: a.name || "" })) });
   } catch (e) {
     next(e);
   }
@@ -730,7 +982,8 @@ const updatePledge = async (req, res, next) => {
 module.exports = {
   listEvents, overview, campaignOptions, createEvent, updateEvent,
   listEntries, createEntry, updateEntry, review,
-  createItem, updateItem,
+  createItem, updateItem, removeItem, renameGroup,
+  catalog, catalogAdd, catalogEdit, catalogRemove, catalogGroup, findPeople,
   createPledge, updatePledge,
   computeTotals,
 };

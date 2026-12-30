@@ -18,6 +18,8 @@ const mongodbConnection = async () => {
   await client.connect();
   await client.db("rbcDatabase").command({ ping: 1 });
   await ensureIndexes();
+  // পুরনো অ্যাকাউন্টগুলোকেও একটি করে ইউজারনেম (একবারই লাগে; পরে কিছু করার থাকে না)
+  await require("../lib/username").backfillUsernames().catch((e) => console.error("username backfill:", e.message));
   console.log("MongoDB connected");
 };
 const userSchemaModel = client.db("rbcDatabase").collection("users");
@@ -65,6 +67,8 @@ async function ensureIndexes() {
     auditLogs.createIndex({ "actor.email": 1, at: -1 }),
     auditLogs.createIndex({ area: 1, at: -1 }),
     customRoles.createIndex({ slug: 1 }, { unique: true, sparse: true }),
+    authUser.createIndex({ username: 1 }, { unique: true, partialFilterExpression: { username: { $type: "string" } } }),
+    client.db("rbcDatabase").collection("fundCatalog").createIndex({ list: 1, group: 1, order: 1 }),
   ]);
 }
 

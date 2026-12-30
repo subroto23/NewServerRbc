@@ -332,7 +332,7 @@ const readEventBody = async (b, partial, event = {}) => {
 const createEvent = async (req, res, next) => {
   try {
     const body = await readEventBody(req.body || {}, false);
-    await checkCampaign(body);
+    await checkCampaign(body, req);
     const doc = {
       description: "", place: "", startDate: "", endDate: "", status: "active", visibility: "public", openingBalance: 0,
       managers: [], assistants: [], committee: [],
@@ -352,10 +352,30 @@ const createEvent = async (req, res, next) => {
   }
 };
 
-const checkCampaign = async (body) => {
-  if (!body.campaignId) return;
-  const c = await Campaigns.findOne({ _id: body.campaignId }, { projection: { _id: 1 } });
+/**
+ * প্রণামীর তালিকা যুক্ত/বদল করার নিয়ম (ইভেন্ট তৈরি ও সম্পাদনা দুই জায়গাতেই):
+ *  - শুধু ইভেন্টের নিজের বছরের, খোলা, অন্য কোনো তহবিলে যুক্ত নয় এমন তালিকা। আগের বছরের তালিকা কখনো নয়,
+ *    নইলে এখানে লেখা ধার্য/জমা সেই বছরের হিসাব বদলে দিত।
+ *  - তালিকা আলাদা করা (null) শুধু সুপার অ্যাডমিন।
+ */
+const checkCampaign = async (body, req, event = null) => {
+  if (body.campaignId === undefined) return;
+  const now = event?.campaignId ? String(event.campaignId) : "";
+  if (String(body.campaignId || "") === now) {
+    delete body.campaignId;
+    return;
+  }
+  if (!body.campaignId) {
+    if (!isAdmin(req)) throw createHttpError(403, "প্রণামীর তালিকা আলাদা করতে পারেন শুধু সুপার অ্যাডমিন");
+    return;
+  }
+  const c = await Campaigns.findOne({ _id: body.campaignId }, { projection: { name: 1, year: 1, status: 1 } });
   if (!c) throw createHttpError(400, "প্রণামীর তালিকাটি পাওয়া যায়নি");
+  const year = splitTitle({ title: body.title ?? event?.title, startDate: body.startDate ?? event?.startDate }).year;
+  if (Number(c.year) !== year) throw createHttpError(409, `“${Pronami.titleOf(c)}” অন্য বছরের তালিকা; যুক্ত করা যাবে না। চাঁদা ট্যাবে নতুন তালিকা খুলে সেখান থেকে নাম ও ধার্য আনুন (জমা শূন্য থেকে শুরু হবে)`);
+  if (c.status === "closed") throw createHttpError(409, "বন্ধ তালিকা যুক্ত করা যাবে না");
+  const taken = await Events.findOne({ campaignId: c._id, ...(event ? { _id: { $ne: event._id } } : {}), purged: { $ne: true }, deleted: { $ne: true } }, { projection: { title: 1 } });
+  if (taken) throw createHttpError(409, `এই তালিকা “${taken.title}” তহবিলে যুক্ত আছে`);
 };
 
 const updateEvent = async (req, res, next) => {
@@ -363,7 +383,7 @@ const updateEvent = async (req, res, next) => {
     const { event } = await needManager(req);
     const body = await readEventBody(req.body || {}, true, event);
     if (req.body?.campaignId !== undefined && !body.campaignId && req.body.campaignId) throw createHttpError(400, "ভুল প্রণামী তালিকা");
-    await checkCampaign(body);
+    await checkCampaign(body, req, event);
     if (body.managers && !body.managers.length) throw createHttpError(400, "অন্তত একজন ম্যানেজার রাখুন");
     const managers = body.managers || event.managers || [];
     if (body.assistants || body.managers) body.assistants = (body.assistants || event.assistants || []).filter((a) => !managers.some((m) => m.email === a.email));
@@ -460,7 +480,28 @@ const linkedPronami = async (event) => {
 const campaignOptions = async (req, res, next) => {
   try {
     const list = await Campaigns.find({}, { projection: { name: 1, year: 1, status: 1 } }).sort({ year: -1, createdAt: -1 }).limit(100).toArray();
-    res.send({ success: true, payload: list.map((c) => ({ _id: c._id, title: `${c.name} ${bnYear(c.year)}`, status: c.status })) });
+    // কোন তালিকা কোনো তহবিলে যুক্ত আছে: যুক্ত করা যায় শুধু খালি জায়গায়
+    const used = await Events.find({ campaignId: { $in: list.map((c) => c._id) }, purged: { $ne: true }, deleted: { $ne: true } }, { projection: { campaignId: 1, title: 1 } }).toArray();
+    const takenBy = new Map(used.map((e) => [String(e.campaignId), { _id: e._id, title: e.title }]));
+    res.send({ success: true, payload: list.map((c) => ({ _id: c._id, title: `${c.name} ${bnYear(c.year)}`, year: c.year, status: c.status, fund: takenBy.get(String(c._id)) || null })) });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/**
+ * GET /funds/campaigns/:cid/names — আগের একটি প্রণামীর তালিকার শুধু নাম ও ধার্য (জমা নয়), নতুন তালিকায় বসানোর জন্য।
+ * পড়ে শুধু; আগের তালিকায় কিছু লেখা হয় না। সুপার অ্যাডমিন বা কোনো তহবিলের টিম।
+ */
+const campaignNames = async (req, res, next) => {
+  try {
+    const { ACCESS } = require("../../lib/roles");
+    const allowed = ACCESS.cadaManagers.includes(req.user?.role) || (await catalogRole(req)).add;
+    if (!allowed) throw createHttpError(403, "এই কাজের অনুমতি আপনার নেই");
+    const cid = oid(req.params.cid);
+    if (!cid || !(await Campaigns.findOne({ _id: cid }, { projection: { _id: 1 } }))) throw createHttpError(404, "প্রণামীর তালিকাটি পাওয়া যায়নি");
+    const list = await Cada.find({ campaignId: cid }, { projection: { name: 1, fixedTk: 1 } }).sort({ name: 1 }).limit(2000).toArray();
+    res.send({ success: true, payload: list.map((c) => ({ name: c.name, amount: Number(String(c.fixedTk ?? 0).replace(/[০-৯]/g, (d) => "০১২৩৪৫৬৭৮৯".indexOf(d)).replace(/[^\d.]/g, "")) || 0 })) });
   } catch (e) {
     next(e);
   }
@@ -1083,7 +1124,7 @@ const splitTitle = (event) => {
 
 /**
  * POST /funds/:id/pronami — এই তহবিলের প্রণামীর তালিকা খোলা বা যুক্ত করা (ম্যানেজার)।
- *   { campaignId }                       আগের কোনো তালিকা যুক্ত করা
+ *   { campaignId }                       একই বছরের, কোনো তহবিলে যুক্ত নয় এমন তালিকা যুক্ত করা (অন্য বছরের তালিকা কখনো নয়)
  *   { names: [...], copyFrom, copyAmounts } নতুন তালিকা: গ্রামবাসীর নাম বা আগের তালিকার নাম দিয়ে শুরু
  * তহবিলে আগে থেকে লেখা ধার্য নামগুলো (জমা না থাকলে) নতুন তালিকায় চলে যায়, যাতে দুই জায়গায় আলাদা তালিকা না থাকে।
  * প্রণামী পাতায় সবার জন্য দেখানো ঠিক করেন শুধু সুপার অ্যাডমিন (PATCH)।
@@ -1100,6 +1141,10 @@ const linkPronami = async (req, res, next) => {
     if (b.campaignId) {
       campaign = oid(String(b.campaignId)) && (await Campaigns.findOne({ _id: oid(String(b.campaignId)) }));
       if (!campaign) throw createHttpError(404, "প্রণামীর তালিকাটি পাওয়া যায়নি");
+      // আগের বছরের তালিকা কখনো যুক্ত হয় না: এখানে লিখলে সেই বছরের হিসাব বদলে যেত। আগের নাম লাগলে copyFrom দিন।
+      const year = splitTitle(event).year;
+      if (Number(campaign.year) !== year) throw createHttpError(409, `“${Pronami.titleOf(campaign)}” অন্য বছরের তালিকা; যুক্ত করা যাবে না। নতুন তালিকা খুলে সেখান থেকে নাম ও ধার্য আনুন (জমা শূন্য থেকে শুরু হবে)`);
+      if (campaign.status === "closed") throw createHttpError(409, "বন্ধ তালিকা যুক্ত করা যাবে না");
       const taken = await Events.findOne({ campaignId: campaign._id, _id: { $ne: event._id }, purged: { $ne: true }, deleted: { $ne: true } }, { projection: { title: 1 } });
       if (taken) throw createHttpError(409, `এই তালিকা “${taken.title}” তহবিলে যুক্ত আছে`);
     } else {
@@ -1341,7 +1386,7 @@ const purge = async (req, res, next) => {
 };
 
 module.exports = {
-  listEvents, overview, campaignOptions, createEvent, updateEvent,
+  listEvents, overview, campaignOptions, campaignNames, createEvent, updateEvent,
   listEntries, createEntry, updateEntry, review,
   createItem, updateItem, removeItem, renameGroup,
   catalog, catalogAdd, catalogEdit, catalogRemove, catalogGroup, findPeople,

@@ -131,7 +131,12 @@ const ROOT = path.join(__dirname, "..");
   await db.cadaPayments.insertOne({ cadaId: ram, name: "রাম", amount: 600, date: "2026-10-05", createdBy: { email: "mgr@rbc.com", name: "মানিক" }, createdAt: new Date() });
   r = await call("GET", F); const before = r.data.payload.totals.income;
   r = await call("GET", "/api/v1/funds/campaigns", null, mgr); check("campaign options", r.data.payload.length === 1, r);
+  const old24 = (await db.pronamiCampaigns.insertOne({ name: "দুর্গা পূজা", year: 2024, status: "active" })).insertedId;
+  r = await call("PATCH", F, { campaignId: String(old24) }, mgr); check("old year list cannot be linked from settings", r.s === 409, r.data);
+  r = await call("POST", `${F}/pronami`, { campaignId: String(old24) }, mgr); check("old year list cannot be linked from pledges", r.s === 409, r.data);
   r = await call("PATCH", F, { campaignId: String(camp) }, mgr); check("link pronami list", r.s === 200, r);
+  r = await call("GET", "/api/v1/funds/campaigns", null, mgr); { const o = r.data.payload.find((x) => x._id === String(camp)); check("options say year and linked fund", o?.year === 2026 && o?.fund?._id === F.split("/").pop(), o); }
+  r = await call("PATCH", F, { campaignId: null }, mgr); check("manager cannot unlink", r.s === 403, r.data);
   r = await call("GET", F); { const o3 = r.data.payload;
     const p = o3.pledges.find((x) => x.name === "রাম");
     check("pronami pledges appear", p && p.linked && p.amount === 1000 && p.paid === 600 && p.due === 400, o3.pledges);
@@ -140,7 +145,7 @@ const ROOT = path.join(__dirname, "..");
     check("linked campaign shown", o3.event.campaign?.title === "দুর্গা পূজা ২০২৬", o3.event); }
   r = await call("GET", `${F}/entries?kind=income`); check("pronami payments listed", r.data.payload.items.some((x) => x.linked && x.party === "রাম"), r.data.payload.total);
   r = await call("POST", `${F}/entries`, { kind: "income", amount: 100, pledgeId: String(ram) }, mgr); check("pronami chada must be entered in pronami list", r.s === 400, r);
-  r = await call("PATCH", F, { campaignId: null }, mgr); r = await call("GET", F); check("unlink pronami list", r.data.payload.totals.income === before, r.data.payload.totals);
+  r = await call("PATCH", F, { campaignId: null }, boss); r = await call("GET", F); check("unlink pronami list", r.data.payload.totals.income === before, r.data.payload.totals);
 
 
   // ইউজারনেম: লগইনে নিজে থেকে তৈরি, অনন্য, বদলানো যায়, আগে থেকে থাকলে জানায়
@@ -265,6 +270,18 @@ const ROOT = path.join(__dirname, "..");
   r = await call("GET", "/cada/campaigns", null, boss); { const c = r.data.payload.find((x) => x._id === camp2); check("pronami page links the fund", c?.current && c.fund?._id === id2, c); }
   r = await call("DELETE", `${F2}/pledges/${sunil}`, null, boss); check("cannot delete name with money", r.s === 409, r);
   r = await call("POST", `${F}/pronami`, { campaignId: camp2 }, mgr); check("list cannot join two funds", r.s === 409, r);
+  r = await call("POST", "/api/v1/funds", { title: "কালী পূজা ২০২৮", managers: ["mgr@rbc.com"] }, boss);
+  { const F3 = `/api/v1/funds/${r.data.payload._id}`;
+    const snap = JSON.stringify(await db.Cada.find({ campaignId: new (require("mongodb").ObjectId)(camp2) }).sort({ name: 1 }).toArray());
+    r = await call("POST", `${F3}/pronami`, { copyFrom: camp2, copyAmounts: true }, mgr); check("new year list copied", r.s === 201, r.data);
+    r = await call("GET", F3, null, mgr);
+    const s3 = r.data.payload.pledges.find((p) => p.name === "সুনীল দাস");
+    check("copy brings name + dhorjo, paid starts at 0", s3?.amount === 1000 && s3?.paid === 0, s3);
+    r = await call("POST", `${F3}/pledges/${s3._id}/pay`, { amount: 250 }, mgr);
+    const after = JSON.stringify(await db.Cada.find({ campaignId: new (require("mongodb").ObjectId)(camp2) }).sort({ name: 1 }).toArray());
+    check("old year list untouched", snap === after); }
+  r = await call("GET", `/api/v1/funds/campaigns/${camp2}/names`, null, asst);
+  { const sn = r.data.payload?.find((x) => x.name === "সুনীল দাস"); check("team reads old names + dhorjo only", r.s === 200 && sn?.amount === 1000 && sn.paidTk === undefined && sn.paid === undefined, r.data); }
 
   // প্রণামীর পাতা (এক পাতায় সব): একসাথে নাম, একই নাম আরেক বছরের তালিকায়, বিয়োগ, জমা থাকলে মোছা যায় না
   await db.Cada.createIndex({ name: 1 }, { unique: true }).catch(() => {});

@@ -152,6 +152,22 @@ router.get("/data", presenter, async (req, res, next) => {
 });
 
 // ---------- টিভি জোড়া ----------
+/*
+ * একটি টিভি = একটি সেশন (৬ অঙ্কের কোড)। টিভি চালু থাকলে কোড বদলায় না।
+ * ফোন একবার জোড়া দিলে একটি গোপন টোকেন পায়; সেই টোকেন দিয়েই ওয়েবসাইট দেখানো ও
+ * (অনুমতি থাকলে) হিসাবের স্লাইড চালানো যায়, বারবার কোড দিতে হয় না।
+ * ফোন "বন্ধ" করলে, ফোন অনেকক্ষণ সাড়া না দিলে, বা টিভির রিমোট দিয়ে "সংযোগ বিচ্ছিন্ন" করলে
+ * টিভি আবার কোডের পর্দায় ফেরে এবং অন্য কেউ যুক্ত হতে পারেন।
+ */
+const ALIVE_MS = 15000; // এর মধ্যে সাড়া দিলে "চালু"
+const PHONE_GONE_MS = 90 * 1000; // ফোন এতক্ষণ সাড়া না দিলে অন্য কেউ যুক্ত হতে পারেন
+const sha = (t) => crypto.createHash("sha256").update(String(t)).digest("hex");
+const ago = (d) => Date.now() - new Date(d || 0).getTime();
+const tokenOf = (req) => String(req.get("x-cast-token") || "");
+const hasToken = (s, tok) => !!(s && s.ctlHash && typeof tok === "string" && tok.length === 48 && crypto.timingSafeEqual(Buffer.from(sha(tok)), Buffer.from(s.ctlHash)));
+const phoneAlive = (s) => s.status === "active" && ago(s.ctlSeenAt || s.ctlAt || s.pairedAt) < PHONE_GONE_MS;
+const tvKeyOk = (s, key) => !!(s && typeof key === "string" && key.length === s.key.length && crypto.timingSafeEqual(Buffer.from(s.key), Buffer.from(key)));
+
 const newCode = async () => {
   for (let i = 0; i < 20; i++) {
     const code = String(crypto.randomInt(100000, 1000000));
@@ -165,14 +181,30 @@ const sessionOf = async (code) => {
   if (!s) throw createHttpError(404, "এই কোডে কোনো টিভি পাওয়া যায়নি। টিভির পর্দার কোডটি আবার দেখে দিন।");
   return s;
 };
-const ownerOnly = (req, s) => {
-  if (!isAdmin(req) && s.owner !== req.user.email) throw createHttpError(403, "এই টিভি অন্য কেউ চালাচ্ছেন");
-};
+// টিভি আবার কোডের পর্দায় (একই কোড), আগের ফোনের টোকেন বাতিল
+const release = (s) =>
+  sessions().updateOne({ _id: s._id }, { $set: { status: "waiting", state: null, deck: null, deckV: 0, owner: null, ownerName: null, ctlHash: null, tvAt: null, tvPos: 0 }, $inc: { v: 1 } });
+const BUSY_MSG = "এই টিভি এখন অন্য একটি ফোন থেকে চালানো হচ্ছে। তিনি “বন্ধ” করলে, অথবা টিভির রিমোটে OK চেপে “সংযোগ বিচ্ছিন্ন” করলে যুক্ত হতে পারবেন।";
+/** ফোনকে টিভির নিয়ন্ত্রণ দেওয়া। একই ফোন আবার এলে (টোকেন মিললে) আগের টোকেনই থাকে। */
+async function takeControl(s, req, { owner, ownerName, force = false, state }) {
+  const tok = tokenOf(req);
+  const same = hasToken(s, tok);
+  if (!same && !force && phoneAlive(s)) throw createHttpError(409, BUSY_MSG);
+  const token = same ? tok : crypto.randomBytes(24).toString("hex");
+  const now = new Date();
+  const set = { status: "active", owner, ownerName, ctlHash: sha(token), ctlAt: now, ctlSeenAt: now };
+  if (!same) Object.assign(set, { pairedAt: now, deck: null, deckV: 0, state: null, tvAt: null, tvPos: 0 });
+  if (state !== undefined) set.state = state;
+  await sessions().updateOne({ _id: s._id }, { $set: set, $inc: { v: 1 } });
+  return { token, resumed: same };
+}
+const seen = (s) => (ago(s.ctlSeenAt) > 5000 ? sessions().updateOne({ _id: s._id }, { $set: { ctlSeenAt: new Date() } }).catch(() => {}) : null);
+const tvInfo = (s) => ({ tvOnline: ago(s.tvSeenAt) < ALIVE_MS, tvAt: s.tvAt || null, tvPos: s.tvPos || 0, tvH: s.tvH || 0, tvVh: s.tvVh || 0 });
 
-// টিভি: নতুন কোড (লগইন লাগে না; কোডে কিছু দেখা যায় না যতক্ষণ না কেউ অনুমতি নিয়ে জোড়া দেন)
+// টিভি: নতুন কোড (লগইন লাগে না; কোডে কিছু দেখা যায় না যতক্ষণ না কেউ জোড়া দেন)
 const tvRouter = express.Router();
 const tvCreateLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-7", legacyHeaders: false, message: { success: false, message: "অনেকবার কোড চাওয়া হয়েছে, একটু পরে চেষ্টা করুন" } });
-const tvPollLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 1500, standardHeaders: "draft-7", legacyHeaders: false, message: { success: false, message: "অনেক বেশি অনুরোধ" } });
+const tvPollLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 6000, standardHeaders: "draft-7", legacyHeaders: false, message: { success: false, message: "অনেক বেশি অনুরোধ" } });
 
 tvRouter.post("/", tvCreateLimiter, async (req, res, next) => {
   try {
@@ -184,52 +216,67 @@ tvRouter.post("/", tvCreateLimiter, async (req, res, next) => {
     res.status(201).send({ code, key, hours: SESSION_HOURS });
   } catch (e) { next(e); }
 });
-// টিভি: পরিবর্তন আছে কি না (v এর চেয়ে নতুন হলে পুরো অবস্থা)
+// টিভি: পরিবর্তন আছে কি না (v এর চেয়ে নতুন হলে পুরো অবস্থা)। টিভি চালু থাকলে কোডের মেয়াদ নিজে থেকে বাড়ে।
 tvRouter.get("/:code", tvPollLimiter, async (req, res, next) => {
   try {
     const s = await sessions().findOne({ code: String(req.params.code), expiresAt: { $gt: new Date() } });
-    if (!s || typeof req.query.key !== "string" || !crypto.timingSafeEqual(Buffer.from(s.key), Buffer.from(req.query.key.padEnd(s.key.length).slice(0, s.key.length)))) {
-      return res.status(404).send({ status: "gone" });
+    if (!s || !tvKeyOk(s, typeof req.query.key === "string" ? req.query.key : "")) return res.status(404).send({ status: "gone" });
+    const upd = {};
+    if (ago(s.tvSeenAt) > 5000) {
+      upd.tvSeenAt = new Date();
+      if (new Date(s.expiresAt).getTime() - Date.now() < (SESSION_HOURS / 2) * 36e5) upd.expiresAt = new Date(Date.now() + SESSION_HOURS * 36e5);
     }
-    const seen = {};
-    if (Date.now() - new Date(s.tvSeenAt || 0).getTime() > 5000) seen.tvSeenAt = new Date();
-    // ওয়েবসাইট কাস্ট: টিভি এখন কোন পাতায়, কতটা নিচে (ফোনে দেখানোর জন্য)
+    // ওয়েবসাইট দেখানোর সময়: টিভির পাতা কোনটি, কতটা নিচে (০–১০০০), পাতার উচ্চতা: ফোনে দেখানোর জন্য
     if (s.state && s.state.mode === "web" && typeof req.query.at === "string") {
       const at = safePath(req.query.at) || s.tvAt || null;
-      const pos = Math.min(100, Math.max(0, parseInt(req.query.pos, 10) || 0));
-      if (at !== s.tvAt || pos !== s.tvPos) Object.assign(seen, { tvAt: at, tvPos: pos, tvSeenAt: new Date() });
+      const pos = Math.min(1000, Math.max(0, parseInt(req.query.pos, 10) || 0));
+      const h = Math.min(1e6, Math.max(0, parseInt(req.query.h, 10) || 0));
+      const vh = Math.min(1e4, Math.max(0, parseInt(req.query.vh, 10) || 0));
+      if (at !== s.tvAt || pos !== s.tvPos || h !== s.tvH || vh !== s.tvVh) Object.assign(upd, { tvAt: at, tvPos: pos, tvH: h, tvVh: vh, tvSeenAt: new Date() });
     }
-    if (Object.keys(seen).length) sessions().updateOne({ _id: s._id }, { $set: seen }).catch(() => {});
+    if (Object.keys(upd).length) sessions().updateOne({ _id: s._id }, { $set: upd }).catch(() => {});
     const v = parseInt(req.query.v, 10);
     res.set("Cache-Control", "no-store");
     if (s.status === "ended") return res.send({ status: "ended", v: s.v });
-    if (Number.isInteger(v) && v >= s.v) return res.send({ status: s.status, v: s.v });
-    res.send({ status: s.status, v: s.v, state: s.state, deck: v >= 0 && s.deckV && s.deckV <= v ? undefined : s.deck, deckV: s.deckV || 0, owner: s.ownerName || null });
+    const live = s.status === "active" && ago(s.ctlSeenAt || s.ctlAt || s.pairedAt) < PHONE_GONE_MS;
+    if (Number.isInteger(v) && v >= s.v) return res.send({ status: s.status, v: s.v, phone: live });
+    res.send({ status: s.status, v: s.v, phone: live, state: s.state, deck: v >= 0 && s.deckV && s.deckV <= v ? undefined : s.deck, deckV: s.deckV || 0, owner: s.ownerName || null });
+  } catch (e) { next(e); }
+});
+// টিভি নিজে (টিভির রিমোট দিয়ে): সংযোগ বিচ্ছিন্ন, আবার কোডের পর্দা
+tvRouter.post("/:code/release", tvCreateLimiter, async (req, res, next) => {
+  try {
+    const s = await sessionOf(req.params.code);
+    if (!tvKeyOk(s, String(req.body?.key || ""))) throw createHttpError(404, "টিভি পাওয়া যায়নি");
+    await release(s);
+    res.send({ ok: true, code: s.code });
   } catch (e) { next(e); }
 });
 
-// ফোন: কোড দিয়ে টিভি জোড়া
+// ফোন (অনুমতিপ্রাপ্ত): হিসাবের স্লাইডের জন্য জোড়া। আগে ওয়েবসাইটের জন্য যুক্ত থাকলে একই টোকেনে, কোড ছাড়াই।
 router.post("/pair", presenter, async (req, res, next) => {
   try {
     const s = await sessionOf(req.body?.code);
-    const idle = Date.now() - new Date(s.ctlAt || s.pairedAt || 0).getTime() >= CTL_IDLE_MS;
-    if (s.status === "active" && s.owner && s.owner !== req.user.email && !isAdmin(req) && !idle) throw createHttpError(409, "এই টিভি এখন অন্য কেউ চালাচ্ছেন");
-    await sessions().updateOne({ _id: s._id }, { $set: { status: "active", owner: req.user.email, ownerName: req.user.name || req.user.email, pairedAt: new Date(), ctlAt: new Date(), ctlHash: null, ...(s.state && s.state.mode === "web" ? { state: null } : {}) }, $inc: { v: 1 } });
+    const mine = s.owner === req.user.email && phoneAlive(s);
+    const { token } = await takeControl(s, req, { owner: req.user.email, ownerName: req.user.name || req.user.email, force: isAdmin(req) || mine });
     req.audit = { note: `টিভিতে প্রেজেন্টেশন শুরু (কোড ${s.code})` };
-    res.send({ code: s.code, ok: true });
+    res.send({ code: s.code, ok: true, token });
   } catch (e) { next(e); }
 });
+const presenterCtl = (req, s) => {
+  if (isAdmin(req) || hasToken(s, tokenOf(req)) || (s.owner && s.owner === req.user.email)) return;
+  throw createHttpError(403, "এই টিভি এখন অন্য কেউ চালাচ্ছেন");
+};
 // ফোন: স্লাইড বদল / বিরতি / নতুন স্লাইড-সেট
 router.put("/session/:code", presenter, async (req, res, next) => {
   try {
     const s = await sessionOf(req.params.code);
-    ownerOnly(req, s);
+    presenterCtl(req, s);
     const set = {};
     const st = req.body?.state;
     if (st && typeof st === "object") {
       set.state = { slide: Math.max(0, parseInt(st.slide, 10) || 0), playing: !!st.playing, interval: Math.min(120, Math.max(3, +st.interval || 12)), at: Date.now(), black: !!st.black };
     }
-    set.ctlAt = new Date();
     if (req.body?.deck !== undefined) {
       const json = JSON.stringify(req.body.deck || null);
       if (json.length > 900000) throw createHttpError(413, "স্লাইডগুলো খুব বড়");
@@ -237,30 +284,31 @@ router.put("/session/:code", presenter, async (req, res, next) => {
       set.deckV = (s.v || 0) + 1;
     }
     if (!Object.keys(set).length) throw createHttpError(400, "কিছু পাঠানো হয়নি");
+    set.ctlAt = set.ctlSeenAt = new Date();
     const r = await sessions().findOneAndUpdate({ _id: s._id }, { $set: set, $inc: { v: 1 } }, { returnDocument: "after", projection: { v: 1, tvSeenAt: 1 } });
-    res.send({ v: r?.v, tvOnline: Date.now() - new Date(r?.tvSeenAt || 0).getTime() < 15000 });
+    res.send({ v: r?.v, tvOnline: ago(r?.tvSeenAt) < ALIVE_MS });
   } catch (e) { next(e); }
 });
 router.get("/session/:code", presenter, async (req, res, next) => {
   try {
     const s = await sessionOf(req.params.code);
-    ownerOnly(req, s);
-    res.send({ code: s.code, status: s.status, v: s.v, tvOnline: Date.now() - new Date(s.tvSeenAt || 0).getTime() < 15000 });
+    presenterCtl(req, s);
+    seen(s);
+    res.set("Cache-Control", "no-store").send({ code: s.code, status: s.status, v: s.v, mode: s.state?.mode === "web" ? "web" : "slides", ...tvInfo(s) });
   } catch (e) { next(e); }
 });
 router.delete("/session/:code", presenter, async (req, res, next) => {
   try {
     const s = await sessionOf(req.params.code);
-    ownerOnly(req, s);
-    await sessions().updateOne({ _id: s._id }, { $set: { status: "ended", deck: null, state: null }, $inc: { v: 1 } });
+    presenterCtl(req, s);
+    await release(s);
     res.send({ ok: true });
   } catch (e) { next(e); }
 });
 
 /* ---------------------------------------------------------------------------
- * ওয়েবসাইট কাস্ট: লগইন ছাড়াই যে কেউ ফোন দিয়ে টিভিতে ওয়েবসাইটের সবার-দেখার পাতাগুলো
- * দেখাতে ও চালাতে পারেন। জোড়া লাগলে ফোন একটি গোপন টোকেন পায়; শুধু সেই ফোনই টিভি চালায়।
- * হিসাবের বা সদস্যদের পাতা এখানে যায় না (সেগুলোর জন্য স্লাইড প্রেজেন্টেশন)।
+ * ওয়েবসাইট দেখানো: লগইন ছাড়াই যে কেউ। শুধু সবার-দেখার পাতা টিভিতে যায়
+ * (হিসাবের বা সদস্যদের পাতা নয়; সেগুলোর জন্য স্লাইড প্রেজেন্টেশন)।
  * ------------------------------------------------------------------------- */
 const WEB_BLOCK = /^\/(dashboard|present|tv|cast|login|signup\/|reset-password|api|earn-view|spend-view|pujacada|pujacalculation)(\/|\?|#|$)/i;
 function safePath(p) {
@@ -270,31 +318,31 @@ function safePath(p) {
   if (WEB_BLOCK.test(p)) return null;
   return p;
 }
-const CTL_IDLE_MS = 20 * 60 * 1000; // ২০ মিনিট কেউ না চালালে অন্য কেউ জোড়া দিতে পারবেন
-const sha = (t) => crypto.createHash("sha256").update(String(t)).digest("hex");
-const webPairLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-7", legacyHeaders: false, message: { success: false, message: "অনেকবার চেষ্টা হয়েছে, একটু পরে আবার চেষ্টা করুন" } });
-const webCtlLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 3000, standardHeaders: "draft-7", legacyHeaders: false, message: { success: false, message: "অনেক বেশি অনুরোধ" } });
+const webPairLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 40, standardHeaders: "draft-7", legacyHeaders: false, message: { success: false, message: "অনেকবার চেষ্টা হয়েছে, একটু পরে আবার চেষ্টা করুন" } });
+const webCtlLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 8000, standardHeaders: "draft-7", legacyHeaders: false, message: { success: false, message: "অনেক বেশি অনুরোধ" } });
 const webSession = async (req) => {
   const s = await sessionOf(req.params.code);
-  const tok = String(req.get("x-cast-token") || "");
-  if (!s.ctlHash || tok.length !== 48 || !crypto.timingSafeEqual(Buffer.from(sha(tok)), Buffer.from(s.ctlHash))) {
-    throw createHttpError(403, "এই টিভি এখন আপনার ফোনের সাথে যুক্ত নেই। কোড দিয়ে আবার যুক্ত করুন।");
-  }
+  if (!hasToken(s, tokenOf(req))) throw createHttpError(403, "এই টিভির সাথে আপনার ফোনের সংযোগ শেষ হয়েছে। কোড দিয়ে আবার যুক্ত করুন।");
   return s;
 };
+const freshWeb = (path, v) => ({ mode: "web", path, nav: v, zoom: 1, auto: 0, black: false, cmds: [], scroll: null, at: Date.now() });
 const webState = (prev, body, v) => {
-  const p = prev && prev.mode === "web" ? prev : { mode: "web", path: "/", zoom: 1, auto: 0, black: false, cmds: [] };
-  const st = { mode: "web", path: p.path, zoom: p.zoom, auto: p.auto, black: p.black, cmds: (p.cmds || []).slice(-19), at: Date.now() };
+  const p = prev && prev.mode === "web" ? prev : freshWeb("/", v);
+  const st = { mode: "web", path: p.path, nav: p.nav, zoom: p.zoom, auto: p.auto, black: p.black, cmds: (p.cmds || []).slice(-19), scroll: p.scroll || null, at: Date.now() };
   if (body.path !== undefined) {
     const path = safePath(body.path);
     if (!path) throw createHttpError(400, "এই পাতাটি টিভিতে দেখানো যায় না");
-    st.path = path;
-    st.nav = v; // একই পাতা আবার পাঠালেও টিভি নতুন করে খুলবে
-    st.auto = 0;
+    Object.assign(st, { path, nav: v, auto: 0, scroll: null }); // একই পাতা আবার পাঠালেও টিভি নতুন করে খোলে
   }
   if (body.zoom !== undefined) st.zoom = Math.min(2.2, Math.max(0.5, Math.round((+body.zoom || 1) * 20) / 20));
   if (body.auto !== undefined) st.auto = Math.min(3, Math.max(0, parseInt(body.auto, 10) || 0));
   if (body.black !== undefined) st.black = !!body.black;
+  if (body.scroll !== undefined) {
+    const pos = Number(body.scroll);
+    if (!(pos >= 0 && pos <= 1)) throw createHttpError(400, "স্ক্রলের অবস্থান ০ থেকে ১");
+    st.scroll = { id: v, pos: Math.round(pos * 10000) / 10000 };
+    if (body.auto === undefined) st.auto = 0; // হাতে সরালে নিজে-নিজে স্ক্রল থামে
+  }
   const c = body.cmd;
   if (c && typeof c === "object") {
     const t = String(c.t || "");
@@ -303,49 +351,52 @@ const webState = (prev, body, v) => {
     if (t === "by") cmd.dy = Math.max(-5000, Math.min(5000, parseInt(c.dy, 10) || 0));
     if (t === "page") cmd.d = (parseInt(c.d, 10) || 1) > 0 ? 1 : -1;
     st.cmds.push(cmd);
+    if (["back", "forward", "reload"].includes(t)) st.scroll = null;
   }
-  if (st.nav === undefined && p.nav !== undefined) st.nav = p.nav;
   return st;
 };
+const webReply = (s, st, v) => ({ v, mode: "web", path: st.path, zoom: st.zoom, auto: st.auto, black: st.black, ...tvInfo(s) });
 
-// ফোন: কোড দিয়ে টিভিতে ওয়েবসাইট দেখানো শুরু (লগইন লাগে না)
+// ফোন: কোড দিয়ে টিভিতে ওয়েবসাইট দেখানো শুরু (লগইন লাগে না)। একই ফোন আবার এলে কোড ছাড়াই চালু থাকে।
 tvRouter.post("/:code/web", webPairLimiter, async (req, res, next) => {
   try {
     const s = await sessionOf(req.params.code);
-    const last = new Date(s.ctlAt || s.pairedAt || 0).getTime();
-    if (s.status === "active" && Date.now() - last < CTL_IDLE_MS) throw createHttpError(409, "এই টিভি এখন অন্য একটি ফোন থেকে চালানো হচ্ছে। তিনি বন্ধ করলে বা কিছুক্ষণ পরে আবার চেষ্টা করুন।");
-    const token = crypto.randomBytes(24).toString("hex");
     const name = cleanText(req.body?.name || "").slice(0, 40) || "একজন দর্শক";
-    const path = safePath(req.body?.path) || "/";
+    const path = safePath(req.body?.path) || null;
+    const same = hasToken(s, tokenOf(req));
+    const keepWeb = same && s.state && s.state.mode === "web" && !path;
     const v = (s.v || 0) + 1;
-    await sessions().updateOne(
-      { _id: s._id },
-      { $set: { status: "active", owner: `web:${sha(token).slice(0, 16)}`, ownerName: name, ctlHash: sha(token), ctlAt: new Date(), pairedAt: new Date(), deck: null, deckV: 0, tvAt: null, tvPos: 0, state: { mode: "web", path, nav: v, zoom: 1, auto: 0, black: false, cmds: [], at: Date.now() } }, $inc: { v: 1 } },
-    );
-    res.status(201).send({ code: s.code, token, path });
+    const { token, resumed } = await takeControl(s, req, {
+      owner: same && s.owner ? s.owner : `web:${crypto.randomBytes(6).toString("hex")}`,
+      ownerName: same && s.ownerName ? s.ownerName : name,
+      state: keepWeb ? undefined : freshWeb(path || "/", v),
+    });
+    res.status(201).send({ code: s.code, token, resumed, path: keepWeb ? s.state.path : path || "/" });
   } catch (e) { next(e); }
 });
-// ফোন: পাতা বদল, স্ক্রল, জুম, নিজে নিজে স্ক্রল, কালো পর্দা
+// ফোন: পাতা বদল, স্ক্রল, জুম, নিজে নিজে স্ক্রল, কালো পর্দা (স্লাইড চলাকালে পাঠালে টিভি ওয়েবসাইটে চলে যায়)
 tvRouter.put("/:code/web", webCtlLimiter, async (req, res, next) => {
   try {
     const s = await webSession(req);
     const st = webState(s.state, req.body || {}, (s.v || 0) + 1);
-    const r = await sessions().findOneAndUpdate({ _id: s._id }, { $set: { state: st, ctlAt: new Date() }, $inc: { v: 1 } }, { returnDocument: "after", projection: { v: 1, tvSeenAt: 1, tvAt: 1, tvPos: 1 } });
-    res.send({ v: r?.v, path: st.path, zoom: st.zoom, auto: st.auto, black: st.black, tvOnline: Date.now() - new Date(r?.tvSeenAt || 0).getTime() < 15000, tvAt: r?.tvAt || null, tvPos: r?.tvPos || 0 });
+    const now = new Date();
+    const r = await sessions().findOneAndUpdate({ _id: s._id }, { $set: { state: st, ctlAt: now, ctlSeenAt: now } , $inc: { v: 1 } }, { returnDocument: "after" });
+    res.send(webReply(r || s, st, r?.v));
   } catch (e) { next(e); }
 });
+// ফোন: টিভি চালু আছে কি না, কোন পাতায় (ফোন খোলা থাকার সংকেতও)
 tvRouter.get("/:code/web", webCtlLimiter, async (req, res, next) => {
   try {
     const s = await webSession(req);
-    res.set("Cache-Control", "no-store");
+    seen(s);
     const st = s.state || {};
-    res.send({ code: s.code, path: st.path || "/", zoom: st.zoom || 1, auto: st.auto || 0, black: !!st.black, tvOnline: Date.now() - new Date(s.tvSeenAt || 0).getTime() < 15000, tvAt: s.tvAt || null, tvPos: s.tvPos || 0 });
+    res.set("Cache-Control", "no-store").send({ code: s.code, mode: st.mode === "web" ? "web" : "slides", path: st.path || "/", zoom: st.zoom || 1, auto: st.auto || 0, black: !!st.black, owner: s.ownerName || null, ...tvInfo(s) });
   } catch (e) { next(e); }
 });
 tvRouter.delete("/:code/web", webCtlLimiter, async (req, res, next) => {
   try {
     const s = await webSession(req);
-    await sessions().updateOne({ _id: s._id }, { $set: { status: "waiting", state: null, deck: null, deckV: 0, owner: null, ownerName: null, ctlHash: null, tvAt: null }, $inc: { v: 1 } });
+    await release(s);
     res.send({ ok: true });
   } catch (e) { next(e); }
 });

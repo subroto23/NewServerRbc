@@ -24,6 +24,9 @@ const googleMeetRoute = require("./modules/googleMeet/route");
 const villagePeopleRoute = require("./modules/villagePeople/route");
 
 const { allowedOrigins } = require("./secret");
+// MongoDB-তে যা লেখা হয়, তা Google Sheet-এও যায় (কোনো controller বদলাতে হয় না)
+const sheetMirror = require("./modules/backup/mirror");
+sheetMirror.install(require("./Dbconfig/DatabaseConfig").client);
 const { securityHeaders, sanitizeInput, apiLimiter } = require("../Middleware/security");
 const { notFound, errorHandler } = require("../Middleware/errorHandler");
 
@@ -40,6 +43,7 @@ app.use((req, res, next) => {
   next();
 });
 app.use(securityHeaders);
+app.use(sheetMirror.context);
 app.use(
   cors({
     // Requests without an Origin header (mobile app, cron, server-to-server)
@@ -141,6 +145,10 @@ app.use("/api/v1/documents", require("./modules/documents/route"));
 app.use("/api/v1/roles", require("./modules/access/route").rolesRoute);
 app.use("/api/v1/audit", require("./modules/access/route").auditRoute);
 app.use("/api/v1/present", require("./modules/present/route").presentRouter);
+
+// ইভেন্ট তহবিল (পূজা বা অনুষ্ঠানের আলাদা হিসাব; public ইভেন্ট লগইন ছাড়াও দেখা যায়)
+app.use("/api/v1/funds", require("./modules/funds/route"));
+app.use("/api/v1/backup", require("./modules/backup/route"));
 
 app.use(notFound);
 app.use(errorHandler);

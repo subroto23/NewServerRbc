@@ -29,7 +29,7 @@ const STATUS = { task: ["todo", "doing", "done"], borrow: ["out", "returned"], d
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const LABELS = {
   title: "বিষয়", person: "নাম", phone: "ফোন", people: "যাঁরা", group: "দল", date: "তারিখ", from: "শুরু", to: "শেষ", qty: "পরিমাণ", unit: "একক",
-  amount: "টাকা", headcount: "কতজন", purpose: "উদ্দেশ্য", via: "কার মাধ্যমে", place: "স্থান", note: "নোট", status: "অবস্থা", public: "সবাই দেখবে", returnedQty: "ফেরত পরিমাণ", cancelled: "বাতিল",
+  amount: "টাকা", headcount: "কতজন", purpose: "উদ্দেশ্য", via: "কার মাধ্যমে", place: "স্থান", note: "নোট", status: "অবস্থা", public: "সবাই দেখবে", visibility: "কে দেখবে", returnedQty: "ফেরত পরিমাণ", cancelled: "বাতিল",
 };
 
 const num = (v) => {
@@ -38,6 +38,9 @@ const num = (v) => {
   if (Number.isNaN(n) || n < 0) throw createHttpError(400, "সংখ্যা সঠিক নয়");
   return n;
 };
+const VIS = { public: "সবার জন্য খোলা", committee: "শুধু কমিটি ও টিম" };
+/** প্রতিটি লেখা আলাদা করে খোলা/বন্ধ। পুরনো লেখায় visibility না থাকলে আগের নিয়ম: public চিহ্ন + অনুষ্ঠানের খোলা পাতা। */
+const isPub = (r, event) => (r.visibility ? r.visibility === "public" : Boolean(r.public && event?.planPublic));
 const showVal = (v) => (Array.isArray(v) ? v.join(", ") : v === null || v === undefined ? "" : typeof v === "boolean" ? (v ? "হ্যাঁ" : "না") : String(v));
 const diff = (a, b) => Object.keys(b).filter((k) => LABELS[k] && showVal(a?.[k]) !== showVal(b[k])).map((k) => ({ field: k, label: LABELS[k], from: showVal(a?.[k]), to: showVal(b[k]) }));
 const trace = (req, action, changes = []) => ({ at: new Date(), by: h.who(req), action, changes });
@@ -62,7 +65,9 @@ const read = (type, b, partial = false) => {
   for (const k of ["qty", "amount", "headcount", "returnedQty"]) if (has(k)) out[k] = num(b[k]);
   for (const k of ["unit", "purpose", "via", "place"]) if (has(k)) out[k] = h.s(b[k], 120);
   if (has("note")) out.note = h.s(b.note, 600);
-  if (has("public") && b.public !== undefined) out.public = Boolean(b.public);
+  if (has("visibility") && b.visibility !== undefined) out.visibility = b.visibility === "public" ? "public" : "committee";
+  else if (has("public") && b.public !== undefined) out.visibility = b.public ? "public" : "committee";
+  if (out.visibility) out.public = out.visibility === "public";
   if (has("status")) {
     const ok = STATUS[type] || STATUS.default;
     out.status = ok.includes(b.status) ? b.status : ok[0];
@@ -71,7 +76,7 @@ const read = (type, b, partial = false) => {
     if (!out.title) throw createHttpError(400, type === "borrow" || type === "gift" ? "কী জিনিস, লিখুন" : "বিষয়/নাম লিখুন");
     if (["gift", "seva", "mandap", "borrow"].includes(type) && !out.person) throw createHttpError(400, type === "borrow" ? "কার বাড়ি থেকে আনা, লিখুন" : "কে দিলেন, নাম লিখুন");
     if (type === "duty" && !out.people.length && !out.group) throw createHttpError(400, "কারা দায়িত্বে, নাম বা দল লিখুন");
-    if (out.public === undefined) out.public = TYPES[type].pub;
+    if (!out.visibility) { out.visibility = "committee"; out.public = false; }
   }
   if (out.from && out.to && out.to < out.from && type !== "duty") throw createHttpError(400, "শেষের সময় শুরুর আগে হতে পারে না");
   if (type === "borrow" && out.returnedQty !== undefined && out.qty !== undefined && out.qty !== null && out.returnedQty > out.qty) throw createHttpError(400, "যত আনা হয়েছে তার বেশি ফেরত লেখা যায় না");
@@ -81,7 +86,7 @@ const read = (type, b, partial = false) => {
 const canWrite = (me, type) => (TYPES[type].manager ? me.manager : me.member);
 /** বাইরের দর্শকের জন্য ফোন/ইমেইল লুকানো */
 const view = (r, me) => {
-  const x = { ...r };
+  const x = { ...r, visibility: r.visibility || (r.public ? "public" : "committee") };
   if (!me.member) {
     delete x.phone;
     x.createdBy = { name: r.createdBy?.name || "" };
@@ -96,7 +101,7 @@ const list = async (req, res, next) => {
     const { event, me } = await h.needView(req);
     const rows = await Plan.find({ eventId: event._id }).sort({ date: 1, from: 1, createdAt: 1 }).limit(3000).toArray();
     const can = Object.fromEntries(Object.keys(TYPES).map((t) => [t, canWrite(me, t) && !me.locked && (event.status !== "closed" || me.manager)]));
-    res.send({ success: true, payload: { items: rows.map((r) => view(r, me)), can, publicPage: Boolean(event.planPublic), types: Object.fromEntries(Object.entries(TYPES).map(([k, v]) => [k, v.label])), today: h.today() } });
+    res.send({ success: true, payload: { items: rows.map((r) => ({ ...view(r, me), shown: isPub(r, event) })), can, publicCount: rows.filter((r) => !r.cancelled && isPub(r, event)).length, publicPage: Boolean(event.planPublic), types: Object.fromEntries(Object.entries(TYPES).map(([k, v]) => [k, v.label])), today: h.today() } });
   } catch (e) {
     next(e);
   }
@@ -164,10 +169,12 @@ const setPublic = async (req, res, next) => {
 const publicPage = async (req, res, next) => {
   try {
     const event = await h.loadEvent(req);
-    if (!event.planPublic || event.deleted || event.visibility === "team") throw createHttpError(404, "এই অনুষ্ঠানের পাতা খোলা নেই");
-    const rows = await Plan.find({ eventId: event._id, public: true, cancelled: { $ne: true }, type: { $in: ["program", "duty", "seva", "gift"] } })
-      .project({ type: 1, title: 1, person: 1, people: 1, group: 1, date: 1, from: 1, to: 1, place: 1, status: 1, headcount: 1, qty: 1, unit: 1 })
+    if (event.deleted || event.hidden || event.visibility === "team") throw createHttpError(404, "এই অনুষ্ঠানের পাতা খোলা নেই");
+    const all = await Plan.find({ eventId: event._id, cancelled: { $ne: true }, $or: [{ visibility: "public" }, { visibility: { $exists: false }, public: true }] })
+      .project({ type: 1, title: 1, person: 1, people: 1, group: 1, date: 1, from: 1, to: 1, place: 1, status: 1, headcount: 1, qty: 1, unit: 1, purpose: 1, visibility: 1, public: 1 })
       .sort({ date: 1, from: 1 }).limit(1000).toArray();
+    const rows = all.filter((r) => isPub(r, event)).map(({ visibility, public: _p, ...r }) => r);
+    if (!rows.length) throw createHttpError(404, "এই অনুষ্ঠানের পাতা খোলা নেই");
     res.set("Cache-Control", "public, max-age=60");
     res.send({ success: true, payload: { event: { _id: event._id, title: event.title, place: event.place || "", startDate: event.startDate || "", endDate: event.endDate || "" }, items: rows, today: h.today() } });
   } catch (e) {
@@ -178,7 +185,8 @@ const publicPage = async (req, res, next) => {
 /** GET /funds/public-list — যেসব অনুষ্ঠানের খোলা পাতা চালু (লগইন লাগে না): শুধু নাম, তারিখ, স্থান। */
 const publicList = async (req, res, next) => {
   try {
-    const rows = await h.Events.find({ planPublic: true, deleted: { $ne: true }, hidden: { $ne: true }, purged: { $ne: true }, visibility: { $ne: "team" } })
+    const ids = (await Plan.aggregate([{ $match: { visibility: "public", cancelled: { $ne: true } } }, { $group: { _id: "$eventId" } }]).toArray()).map((x) => x._id);
+    const rows = await h.Events.find({ $or: [{ planPublic: true }, { _id: { $in: ids } }], deleted: { $ne: true }, hidden: { $ne: true }, purged: { $ne: true }, visibility: { $ne: "team" } })
       .project({ title: 1, place: 1, startDate: 1, endDate: 1 }).sort({ startDate: -1 }).limit(50).toArray();
     res.set("Cache-Control", "public, max-age=60");
     res.send({ success: true, payload: rows });

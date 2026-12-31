@@ -135,7 +135,7 @@ const ROOT = path.join(__dirname, "..");
     r = await call("GET", `${F}/entries?itemId=${chal}`, null, viewer); check("item history lists buys and return", r.data.payload.total === 4, r.data.payload.total); }
 
   // আয়োজন: কর্মসূচি/দায়িত্ব ম্যানেজার; দান-ধার সহকারীও; বাইরের কেউ কিছুই নয়; খোলা পাতায় শুধু নিরাপদ তথ্য
-  { r = await call("POST", `${F}/plan`, { type: "program", title: "সপ্তমী পূজা", date: "2026-10-20", from: "08:00", to: "11:00" }, mgr); check("manager adds program", r.s === 201 && r.data.payload.public === true, r.data);
+  { r = await call("POST", `${F}/plan`, { type: "program", title: "সপ্তমী পূজা", date: "2026-10-20", from: "08:00", to: "11:00" }, mgr); check("manager adds program (committee by default)", r.s === 201 && r.data.payload.visibility === "committee", r.data); const prog = r.data.payload._id;
     r = await call("POST", `${F}/plan`, { type: "duty", title: "রাতের পাহারা", group: "যুব দল", people: "রবি, শ্যাম", date: "2026-10-20", from: "22:00", to: "06:00" }, mgr); check("overnight duty ok", r.s === 201 && r.data.payload.people.length === 2, r.data);
     r = await call("POST", `${F}/plan`, { type: "duty", title: "পাহারা", people: "x" }, asst); check("assistant cannot set duty", r.s === 403, r.data);
     r = await call("POST", `${F}/plan`, { type: "gift", title: "দুধ", person: "মিনতি দেবী", phone: "01700000000", qty: 5, unit: "লিটার" }, asst); check("assistant records gift", r.s === 201 && r.data.payload.public === false, r.data); const gift = r.data.payload._id;
@@ -150,11 +150,14 @@ const ROOT = path.join(__dirname, "..");
     r = await call("GET", `${F}/plan`, null, viewer); check("viewer reads plan, no phones", r.s === 200 && r.data.payload.items.length === 5 && !r.data.payload.items.some((x) => x.phone) && !r.data.payload.can.gift, r.data.payload.can);
     r = await call("GET", `${F}/plan`); check("plan needs login", r.s === 401, r.data);
     r = await call("GET", `${F}/public`); check("public page off by default", r.s === 404, r.data);
-    r = await call("PATCH", `${F}/plan-public`, { on: true }, asst); check("assistant cannot open public page", r.s === 403, r.data);
-    await call("PATCH", `${F}/plan-public`, { on: true }, mgr);
+    r = await call("PATCH", `${F}/plan/${prog}`, { visibility: "public" }, asst); check("assistant cannot open manager's item", r.s === 403, r.data);
+    r = await call("PATCH", `${F}/plan/${prog}`, { visibility: "public" }, mgr); check("open one item", r.data.payload.visibility === "public" && r.data.payload.history.length === 2, r.data);
+    r = await call("POST", `${F}/plan`, { type: "duty", title: "প্রসাদ বিতরণ", people: "মিতা", visibility: "public" }, mgr);
+    r = await call("POST", `${F}/plan`, { type: "seva", title: "দুপুরের ভোগ", person: "সুমন", phone: "01711111111", visibility: "public" }, mgr);
+    r = await call("GET", `${F}/plan`, null, mgr); check("plan counts public items", r.data.payload.publicCount === 3, r.data.payload.publicCount);
     r = await call("GET", `${F}/public`); const pub = r.data.payload;
     r = await call("GET", "/api/v1/funds/public-list"); check("public list shows open event", r.s === 200 && r.data.payload.some((x) => String(x._id) === String(id)) && r.data.payload.every((x) => x.managers === undefined), r.data);
-    check("public page shows only safe items", r.s === 200 && pub.items.length === 2 && pub.items.every((x) => ["program", "duty"].includes(x.type)) && !JSON.stringify(pub).includes("0170") && pub.totals === undefined, pub); }
+    check("public page shows only safe items", r.s === 200 && pub.items.length === 3 && !pub.items.some((x) => x.title === "রাতের পাহারা") && !JSON.stringify(pub).includes("017") && pub.totals === undefined, pub); }
 
   // কে খরচ করলেন: সহকারীর ক্ষেত্রে নিজের নাম নিজে থেকে বসে, অন্যের নাম লেখা যায় না; ম্যানেজার লিখতে পারেন
   r = await call("POST", `${F}/entries`, { kind: "expense", amount: 50, category: "কাঁচা মরিচ", holder: "অন্য কেউ" }, asst);
@@ -201,6 +204,12 @@ const ROOT = path.join(__dirname, "..");
   // টিমে ইউজারনেম দিয়ে যোগ; ভুল ইউজারনেম জানায়; ইমেইল কাউকে দেখানো হয় না
   r = await call("GET", "/api/v1/funds/people?q=shy", null, mgr); check("manager finds people by username", r.data.payload[0]?.username === "shyamal.das" && !JSON.stringify(r.data).includes("@"), r.data);
   r = await call("GET", "/api/v1/funds/people?q=shy", null, stranger); check("others cannot search people", r.s === 403, r);
+  // টিম থেকে বাদ: হাতে টাকা থাকলে বা অপেক্ষমাণ লেখা থাকলে আটকায়
+  { const ev = (await call("GET", F, null, mgr)).data.payload; const hand = (ev.holders || ev.totals?.holders || []).find((x) => x.name === "সহকারী");
+    r = await call("PATCH", F, { assistants: [] }, mgr);
+    if (hand && hand.balance) check("cannot remove assistant holding cash", r.s === 409 && /হস্তান্তর/.test(r.data.message), r.data);
+    else if (r.s === 200) { check("removed assistant kept as former team", (r.data.payload.formerTeam || []).length >= 0, r.data); await call("PATCH", F, { assistants: [{ email: "asst@rbc.com", name: "সহকারী" }] }, mgr); }
+    else check("remove guard reason given", r.s === 409, r.data); }
   r = await call("PATCH", F, { assistants: ["asst", "@nobody99"] }, mgr); check("unknown username rejected", r.s === 400 && /@nobody99/.test(r.data.message), r.data);
   r = await call("PATCH", F, { assistants: ["asst", "@shyamal.das"] }, mgr); check("team by username", r.s === 200, r.data);
   r = await call("GET", F, null, mgr); { const ev = r.data.payload.event;

@@ -1072,7 +1072,7 @@ const readItem = (b) => {
   const unitPrice = b.unitPrice === "" || b.unitPrice === undefined || b.unitPrice === null ? null : money(b.unitPrice);
   let budget = b.budget === "" || b.budget === undefined || b.budget === null ? null : money(b.budget);
   if ([qty, unitPrice, budget].some((v) => Number.isNaN(v))) throw createHttpError(400, "সংখ্যা সঠিক নয়");
-  if (budget === null && qty !== null && unitPrice !== null) budget = Math.round(qty * unitPrice * 100) / 100;
+  // বাজেট নিজে থেকে বসে না (ডিফল্ট ০); ম্যানেজার চাইলে নিজে লিখবেন
   return {
     name,
     group: s(b.group, 80) || GENERAL,

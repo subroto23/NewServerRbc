@@ -53,9 +53,10 @@ const ROOT = path.join(__dirname, "..");
   check("public cannot see emails", !JSON.stringify(r.data.payload.event).includes("@"), r.data.payload.event);
 
   // ফর্দ ও ধার্য চাঁদা
-  r = await call("POST", `${F}/items`, { items: [{ name: "প্রতিমা", budget: 20000 }, { name: "ঢাক", qty: 4, unit: "দিন", unitPrice: 1500 }] }, asst);
-  check("assistant adds list items", r.s === 201 && r.data.payload[1].budget === 6000, r);
+  r = await call("POST", `${F}/items`, { items: [{ name: "প্রতিমা", budget: 20000 }, { name: "ঢাক", qty: 4, unit: "দিন", unitPrice: 1500, budget: 6000 }] }, asst);
+  check("list items: budget only when written (default 0)", r.s === 201 && r.data.payload[0].budget === 20000 && r.data.payload[1].budget === 6000, r);
   const [protima, dhak] = r.data.payload.map((x) => x._id);
+  r = await call("POST", `${F}/items`, { name: "ফুল", qty: 5, unit: "কেজি", unitPrice: 200 }, asst); check("no budget unless written (default 0)", r.s === 201 && [].concat(r.data.payload)[0].budget === 0, r.data);
   r = await call("POST", `${F}/pledges`, { pledges: [{ name: "করিম", amount: 500 }, { name: "যদু", amount: 300 }] }, asst);
   const karim = r.data.payload[0]._id; check("pledges added", r.s === 201, r);
   r = await call("POST", `${F}/items`, { name: "x" }, stranger); check("non-member blocked", r.s === 403, r);

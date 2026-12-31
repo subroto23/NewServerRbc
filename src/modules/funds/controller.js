@@ -1190,25 +1190,43 @@ const ensureSeed = async () => {
 };
 /** তৈরি ফর্দে নতুন জিনিস ও বানান ঠিক করা, একবারই (শুধু যোগ ও নির্দিষ্ট নামের বানান; আর কিছু বদলায় না)। */
 const Meta = db.collection("fundMeta");
-const more = require("./catalogMore");
+const MIGRATIONS = [require("./catalogMore"), require("./catalogMore2")];
 const topUpCatalog = async () => {
+  for (const more of MIGRATIONS) await runCatalogMigration(more);
+};
+const runCatalogMigration = async (more) => {
   if (await Meta.findOne({ _id: more.version })) return;
   const by = { name: "তৈরি ফর্দ হালনাগাদ", email: "" };
   const now = new Date();
-  for (const [from, to] of Object.entries(more.rename)) {
+  const key = (x) => String(x).trim().toLowerCase();
+  for (const [from, to] of Object.entries(more.rename || {})) {
     if (await Catalog.findOne({ list: DEFAULT_LIST, name: to })) continue;
     await Catalog.updateMany({ list: DEFAULT_LIST, name: from }, { $set: { name: to }, $push: { history: { at: now, by, action: "update", changes: [{ field: "name", label: "নাম", from, to }] } } });
   }
-  for (const [from, to] of Object.entries(more.groupRename)) {
+  for (const [from, to] of Object.entries(more.groupRename || {})) {
     await Catalog.updateMany({ list: DEFAULT_LIST, group: from }, { $set: { group: to }, $push: { history: { at: now, by, action: "update", changes: [{ field: "group", label: "দল", from, to }] } } });
   }
-  const have = await Catalog.find({ list: DEFAULT_LIST }, { projection: { name: 1, order: 1 } }).toArray();
-  const names = new Set(have.map((x) => String(x.name).trim().toLowerCase()));
+  const have = await Catalog.find({ list: DEFAULT_LIST }, { projection: { name: 1, group: 1, order: 1 } }).toArray();
+  const names = new Set(have.map((x) => key(x.name)));
   let order = have.reduce((m, x) => Math.max(m, Number(x.order) || 0), 0);
-  const docs = more.rows.filter(([, name]) => !names.has(name.toLowerCase()) && names.add(name.toLowerCase()))
-    .map(([group, name]) => ({ list: DEFAULT_LIST, group, name, qty: null, unit: guessUnit(name), price: null, order: ++order, createdBy: by, createdAt: now }));
+  const docs = [];
+  const push = (group, name) => {
+    if (names.has(key(name))) return;
+    names.add(key(name));
+    docs.push({ list: DEFAULT_LIST, group, name, qty: null, unit: guessUnit(name), price: null, order: ++order, createdBy: by, createdAt: now });
+  };
+  // এক নামে কয়েকটি জিনিস → আলাদা আলাদা (একই দলে), যুক্ত নামটি সাজেশন থেকে সরে
+  const gone = [];
+  for (const [from, parts] of Object.entries(more.split || {})) {
+    const row = have.find((x) => x.name === from);
+    if (!row) continue;
+    parts.forEach((n) => push(row.group || GENERAL, n));
+    gone.push(row._id);
+  }
+  (more.rows || []).forEach(([group, name]) => push(group, name));
   if (docs.length) await Catalog.insertMany(docs);
-  await Meta.updateOne({ _id: more.version }, { $set: { at: now, added: docs.length } }, { upsert: true });
+  if (gone.length) await Catalog.deleteMany({ _id: { $in: gone } });
+  await Meta.updateOne({ _id: more.version }, { $set: { at: now, added: docs.length, split: gone.length } }, { upsert: true });
 };
 /** তালিকায় যোগ করতে পারেন: সাইটের অ্যাডমিন বা কোনো তহবিলের টিমের যে কেউ। বদলাতে/সরাতে: অ্যাডমিন বা কোনো তহবিলের ম্যানেজার। */
 const catalogRole = async (req) => {
@@ -1737,17 +1755,19 @@ const purge = async (req, res, next) => {
     needAdmin(req);
     const event = await loadEvent(req);
     const kind = req.body?.kind || "event";
-    const mark = { purged: true, purgedAt: new Date(), purgedBy: who(req) };
+    // চিরতরে মোছা: ডেটাবেজ থেকেই সরে যায়, আর ফেরানো যায় না (শুধু সুপার অ্যাডমিন)।
     if (kind === "event") {
-      await Events.updateOne({ _id: event._id }, { $set: { ...(event.deleted ? {} : gone(req)), ...mark }, $push: { history: trace(req, "purge") } });
-      return res.send({ success: true, payload: { _id: event._id } });
+      const q = { eventId: event._id };
+      const [en, it, pl, pn] = await Promise.all([Entries.deleteMany(q), Items.deleteMany(q), Pledges.deleteMany(q), db.collection("fundPlan").deleteMany(q)]);
+      await Events.deleteOne({ _id: event._id });
+      return res.send({ success: true, payload: { _id: event._id, removed: { entries: en.deletedCount, items: it.deletedCount, pledges: pl.deletedCount, plan: pn.deletedCount } } });
     }
     const rid = oid(String(req.body?.rid || ""));
     if (!rid) throw createHttpError(400, "অবৈধ আইডি");
     const [Col, f] = kind === "item" ? [Items, { removed: true }] : kind === "entry" ? [Entries, { deleted: true }] : kind === "pledge" ? [Pledges, { deleted: true }] : [];
     if (!Col) throw createHttpError(400, "কী মুছবেন, বোঝা যায়নি");
-    const r = await Col.updateOne({ _id: rid, eventId: event._id, ...f, purged: { $ne: true } }, { $set: mark, $push: { history: trace(req, "purge") } });
-    if (!r.matchedCount) throw createHttpError(404, "আগে “মুছে ফেলা” তালিকায় পাঠান, তারপর চিরতরে মুছুন");
+    const r = await Col.deleteOne({ _id: rid, eventId: event._id, ...f });
+    if (!r.deletedCount) throw createHttpError(404, "আগে “মুছে ফেলা” তালিকায় পাঠান, তারপর চিরতরে মুছুন");
     res.send({ success: true, payload: { _id: rid } });
   } catch (e) {
     next(e);

@@ -43,8 +43,11 @@ const ROOT = path.join(__dirname, "..");
   await db.authUser.updateOne({ email: "view@rbc.com" }, { $set: { role: "rbc" } });
 
   let r = await call("POST", "/api/v1/funds", { title: "দুর্গাপূজা" }, mgr); check("only site admin creates events", r.s === 403, r);
-  r = await call("POST", "/api/v1/funds", { title: "দুর্গাপূজা ২০২৬", openingBalance: 1000, managers: ["mgr@rbc.com"], assistants: [{ email: "asst@rbc.com", name: "সহকারী" }], committee: [{ name: "রহিম", post: "সভাপতি" }] }, boss);
+  r = await call("POST", "/api/v1/funds", { title: "দুর্গাপূজা ২০২৬", template: "durga", openingBalance: 1000, managers: ["mgr@rbc.com"], assistants: [{ email: "asst@rbc.com", name: "সহকারী" }], committee: [{ name: "রহিম", post: "সভাপতি" }] }, boss);
   check("admin creates event", r.s === 201, r); const id = r.data.payload._id; const F = `/api/v1/funds/${id}`;
+  check("event keeps its template", r.data.payload.template === "durga", r.data.payload.template);
+  { const bad = await call("POST", "/api/v1/funds", { title: "x", template: "<script>" }, boss); check("bad template id dropped", bad.s === 201 && bad.data.payload.template === "", bad.data.payload?.template);
+    const del = await call("DELETE", `/api/v1/funds/${bad.data.payload._id}`, null, boss); void del; }
 
   r = await call("GET", F); check("no login: fund hidden", r.s === 401, r);
   r = await call("GET", F, null, stranger); check("general member (user role) blocked", r.s === 403, r);

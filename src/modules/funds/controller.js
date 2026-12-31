@@ -380,6 +380,7 @@ const publicEvent = (event, me) => ({
   title: event.title,
   description: event.description,
   place: event.place,
+  template: event.template || "",
   startDate: event.startDate,
   endDate: event.endDate,
   status: event.status,
@@ -408,6 +409,8 @@ const readEventBody = async (b, partial, event = {}) => {
   }
   if (b.description !== undefined) out.description = s(b.description, 2000);
   if (b.place !== undefined) out.place = s(b.place, 200);
+  // ইভেন্টের টেমপ্লেট (দুর্গাপূজা, ক্রীড়া প্রতিযোগিতা, বিবাহ…): ফর্দের সাজেশন আর পাতার শব্দ এটি দেখে
+  if (b.template !== undefined) out.template = /^[a-z0-9-]{1,40}$/.test(String(b.template || "")) ? String(b.template) : "";
   for (const k of ["startDate", "endDate"]) if (b[k] !== undefined) out[k] = ISO.test(b[k]) ? b[k] : "";
   if (b.status !== undefined) out.status = STATUSES.includes(b.status) ? b.status : "active";
   if (b.visibility !== undefined) out.visibility = ["public", "members", "team"].includes(b.visibility) ? b.visibility : "public";

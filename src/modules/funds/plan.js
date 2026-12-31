@@ -178,7 +178,7 @@ const publicPage = async (req, res, next) => {
     const committee = (event.committee || []).filter((m) => m.name).map((m) => ({ name: m.name, post: m.post || "" }));
     if (!rows.length && !committee.length) throw createHttpError(404, "এই অনুষ্ঠানের পাতা খোলা নেই");
     res.set("Cache-Control", "public, max-age=60");
-    res.send({ success: true, payload: { event: { _id: event._id, title: event.title, place: event.place || "", startDate: event.startDate || "", endDate: event.endDate || "" }, committee, items: rows, today: h.today() } });
+    res.send({ success: true, payload: { event: { _id: event._id, title: event.title, template: event.template || "", place: event.place || "", startDate: event.startDate || "", endDate: event.endDate || "" }, committee, items: rows, today: h.today() } });
   } catch (e) {
     next(e);
   }
@@ -189,7 +189,7 @@ const publicList = async (req, res, next) => {
   try {
     const ids = (await Plan.aggregate([{ $match: { visibility: "public", cancelled: { $ne: true } } }, { $group: { _id: "$eventId" } }]).toArray()).map((x) => x._id);
     const rows = await h.Events.find({ $or: [{ planPublic: true }, { _id: { $in: ids } }, { "committee.0": { $exists: true } }], deleted: { $ne: true }, hidden: { $ne: true }, purged: { $ne: true }, visibility: { $ne: "team" } })
-      .project({ title: 1, place: 1, startDate: 1, endDate: 1 }).sort({ startDate: -1 }).limit(50).toArray();
+      .project({ title: 1, place: 1, startDate: 1, endDate: 1, template: 1 }).sort({ startDate: -1 }).limit(50).toArray();
     res.set("Cache-Control", "public, max-age=60");
     res.send({ success: true, payload: rows });
   } catch (e) {

@@ -134,6 +134,27 @@ const ROOT = path.join(__dirname, "..");
     const rh = o3.holders.find((x) => x.name === "রবি"); check("return money back in hand", rh.balance === -360, rh);
     r = await call("GET", `${F}/entries?itemId=${chal}`, null, viewer); check("item history lists buys and return", r.data.payload.total === 4, r.data.payload.total); }
 
+  // আয়োজন: কর্মসূচি/দায়িত্ব ম্যানেজার; দান-ধার সহকারীও; বাইরের কেউ কিছুই নয়; খোলা পাতায় শুধু নিরাপদ তথ্য
+  { r = await call("POST", `${F}/plan`, { type: "program", title: "সপ্তমী পূজা", date: "2026-10-20", from: "08:00", to: "11:00" }, mgr); check("manager adds program", r.s === 201 && r.data.payload.public === true, r.data);
+    r = await call("POST", `${F}/plan`, { type: "duty", title: "রাতের পাহারা", group: "যুব দল", people: "রবি, শ্যাম", date: "2026-10-20", from: "22:00", to: "06:00" }, mgr); check("overnight duty ok", r.s === 201 && r.data.payload.people.length === 2, r.data);
+    r = await call("POST", `${F}/plan`, { type: "duty", title: "পাহারা", people: "x" }, asst); check("assistant cannot set duty", r.s === 403, r.data);
+    r = await call("POST", `${F}/plan`, { type: "gift", title: "দুধ", person: "মিনতি দেবী", phone: "01700000000", qty: 5, unit: "লিটার" }, asst); check("assistant records gift", r.s === 201 && r.data.payload.public === false, r.data); const gift = r.data.payload._id;
+    r = await call("POST", `${F}/plan`, { type: "borrow", title: "চেয়ার", person: "বাদলের বাড়ি", qty: 20 }, asst); const chair = r.data.payload._id;
+    r = await call("PATCH", `${F}/plan/${chair}`, { returnedQty: 25 }, asst); check("cannot return more than borrowed", r.s === 400, r.data);
+    r = await call("PATCH", `${F}/plan/${chair}`, { returnedQty: 20 }, asst); check("full return marks returned", r.data.payload.status === "returned" && r.data.payload.history.length === 2, r.data);
+    r = await call("POST", `${F}/plan`, { type: "mandap", title: "মাইক সেট", person: "করিম সাহেব", purpose: "মন্দিরের জন্য", via: "রবি" }, mgr); check("mandap gift saved", r.s === 201, r.data);
+    r = await call("PATCH", `${F}/plan/${gift}`, { qty: 6 }, mgr); check("manager edits any", r.s === 200 && r.data.payload.qty === 6, r.data);
+    r = await call("PATCH", `${F}/plan/${gift}`, { cancelled: true }, mgr); check("cancel keeps record", r.data.payload.cancelled === true, r.data);
+    r = await call("POST", `${F}/plan`, { type: "gift", title: "চাল", person: "x" }, stranger); check("outsider cannot write plan", r.s === 403, r.data);
+    r = await call("POST", `${F}/plan`, { type: "gift", title: "চাল", person: "x" }, viewer); check("viewer cannot write plan", r.s === 403, r.data);
+    r = await call("GET", `${F}/plan`, null, viewer); check("viewer reads plan, no phones", r.s === 200 && r.data.payload.items.length === 5 && !r.data.payload.items.some((x) => x.phone) && !r.data.payload.can.gift, r.data.payload.can);
+    r = await call("GET", `${F}/plan`); check("plan needs login", r.s === 401, r.data);
+    r = await call("GET", `${F}/public`); check("public page off by default", r.s === 404, r.data);
+    r = await call("PATCH", `${F}/plan-public`, { on: true }, asst); check("assistant cannot open public page", r.s === 403, r.data);
+    await call("PATCH", `${F}/plan-public`, { on: true }, mgr);
+    r = await call("GET", `${F}/public`); const pub = r.data.payload;
+    check("public page shows only safe items", r.s === 200 && pub.items.length === 2 && pub.items.every((x) => ["program", "duty"].includes(x.type)) && !JSON.stringify(pub).includes("0170") && pub.totals === undefined, pub); }
+
   // কে খরচ করলেন: সহকারীর ক্ষেত্রে নিজের নাম নিজে থেকে বসে, অন্যের নাম লেখা যায় না; ম্যানেজার লিখতে পারেন
   r = await call("POST", `${F}/entries`, { kind: "expense", amount: 50, category: "কাঁচা মরিচ", holder: "অন্য কেউ" }, asst);
   check("assistant holder is always self", r.data.payload.holder === "asst", r.data.payload);

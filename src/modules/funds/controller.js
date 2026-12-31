@@ -1148,7 +1148,30 @@ const ensureSeed = async () => {
     const now = new Date();
     await Catalog.insertMany(seed.rows.map(([group, name, qty, unit, price], order) => ({ list: seed.list, group, name, qty, unit: unit || guessUnit(name), price, order, createdBy: { name: "শুরুর সাজেশন", email: "" }, createdAt: now })));
   }
+  await topUpCatalog();
   seeded = true;
+};
+/** তৈরি ফর্দে নতুন জিনিস ও বানান ঠিক করা, একবারই (শুধু যোগ ও নির্দিষ্ট নামের বানান; আর কিছু বদলায় না)। */
+const Meta = db.collection("fundMeta");
+const more = require("./catalogMore");
+const topUpCatalog = async () => {
+  if (await Meta.findOne({ _id: more.version })) return;
+  const by = { name: "তৈরি ফর্দ হালনাগাদ", email: "" };
+  const now = new Date();
+  for (const [from, to] of Object.entries(more.rename)) {
+    if (await Catalog.findOne({ list: DEFAULT_LIST, name: to })) continue;
+    await Catalog.updateMany({ list: DEFAULT_LIST, name: from }, { $set: { name: to }, $push: { history: { at: now, by, action: "update", changes: [{ field: "name", label: "নাম", from, to }] } } });
+  }
+  for (const [from, to] of Object.entries(more.groupRename)) {
+    await Catalog.updateMany({ list: DEFAULT_LIST, group: from }, { $set: { group: to }, $push: { history: { at: now, by, action: "update", changes: [{ field: "group", label: "দল", from, to }] } } });
+  }
+  const have = await Catalog.find({ list: DEFAULT_LIST }, { projection: { name: 1, order: 1 } }).toArray();
+  const names = new Set(have.map((x) => String(x.name).trim().toLowerCase()));
+  let order = have.reduce((m, x) => Math.max(m, Number(x.order) || 0), 0);
+  const docs = more.rows.filter(([, name]) => !names.has(name.toLowerCase()) && names.add(name.toLowerCase()))
+    .map(([group, name]) => ({ list: DEFAULT_LIST, group, name, qty: null, unit: guessUnit(name), price: null, order: ++order, createdBy: by, createdAt: now }));
+  if (docs.length) await Catalog.insertMany(docs);
+  await Meta.updateOne({ _id: more.version }, { $set: { at: now, added: docs.length } }, { upsert: true });
 };
 /** তালিকায় যোগ করতে পারেন: সাইটের অ্যাডমিন বা কোনো তহবিলের টিমের যে কেউ। বদলাতে/সরাতে: অ্যাডমিন বা কোনো তহবিলের ম্যানেজার। */
 const catalogRole = async (req) => {
@@ -1695,6 +1718,8 @@ const purge = async (req, res, next) => {
 };
 
 module.exports = {
+  // আয়োজন (plan.js) এর জন্য
+  helpers: { needView, needMember, loadEvent, s, money, oid, who, ISO, today, isOver, Events, db },
   listEvents, overview, listPayload, mapLinked, buildOverview, roleIn, canView, campaignOptions, campaignNames, fundForCampaign, holderCash, pledgeReceipt, pledgePayHolder, createEvent, updateEvent,
   listEntries, createEntry, updateEntry, review,
   createItem, updateItem, removeItem, renameGroup,

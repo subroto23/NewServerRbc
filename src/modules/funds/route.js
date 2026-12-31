@@ -66,4 +66,13 @@ funds.patch("/:id/pronami", signedIn, writeLimiter, c.pronamiShow);
 funds.delete("/:id/pronami", signedIn, writeLimiter, c.unlinkPronami);
 funds.delete("/:id/pledges/:pid", signedIn, writeLimiter, c.removePledge);
 
+// আয়োজন: কর্মসূচি, দায়িত্ব, কাজ, দান সামগ্রী, সেবা, মণ্ডপে দান, ধার আনা মালামাল
+const plan = require("./plan");
+funds.get("/:id/plan", signedIn, plan.list);
+funds.post("/:id/plan", signedIn, writeLimiter, plan.create);
+funds.patch("/:id/plan/:rid", signedIn, writeLimiter, plan.update);
+funds.patch("/:id/plan-public", signedIn, writeLimiter, plan.setPublic);
+// সবার জন্য খোলা পাতা (লগইন লাগে না; ম্যানেজার চালু করলে)
+funds.get("/:id/public", plan.publicPage);
+
 module.exports = funds;

@@ -122,6 +122,18 @@ const ROOT = path.join(__dirname, "..");
     check("handover does not change fund total", o2.totals.income === 15500, o2.totals); }
   r = await call("GET", `${F}/entries?holder=${encodeURIComponent("সুব্রত")}`, null, viewer); check("filter by holder", r.data.payload.total === 3, r.data.payload.total);
 
+  // জিনিস ফেরত: ১+১+৫ কেজি কিনে ১ কেজি ফেরত; নিট ৬ কেজি, ৩ বার কেনা, ১ বার ফেরত, টাকা হাতে ফেরে
+  { r = await call("POST", `${F}/items`, { name: "চাল" }, mgr); const chal = r.data.payload[0]._id;
+    const before = (await call("GET", F, null, viewer)).data.payload;
+    for (const q of [1, 1, 5]) await call("POST", `${F}/entries`, { kind: "expense", amount: q * 60, itemId: chal, qtyNum: q, qtyUnit: "কেজি", holder: "রবি" }, mgr);
+    r = await call("POST", `${F}/entries`, { kind: "return", amount: 60, itemId: chal, qtyNum: 1, qtyUnit: "কেজি", holder: "রবি" }, mgr); check("return saved", r.s === 201, r);
+    r = await call("POST", `${F}/entries`, { kind: "return", amount: 60 }, mgr); check("return needs item", r.s === 400, r);
+    const o3 = (await call("GET", F, null, viewer)).data.payload; const c = o3.items.find((i) => i.name === "চাল");
+    check("return math", c.spent === 360 && c.bought.mass === 6000 && c.boughtGross.mass === 7000 && c.returned.mass === 1000 && c.payments === 3 && c.returns === 1, c);
+    check("return lowers expense", o3.totals.expense - before.totals.expense === 360, [o3.totals.expense, before.totals.expense]);
+    const rh = o3.holders.find((x) => x.name === "রবি"); check("return money back in hand", rh.balance === -360, rh);
+    r = await call("GET", `${F}/entries?itemId=${chal}`, null, viewer); check("item history lists buys and return", r.data.payload.total === 4, r.data.payload.total); }
+
   // কে খরচ করলেন: সহকারীর ক্ষেত্রে নিজের নাম নিজে থেকে বসে, অন্যের নাম লেখা যায় না; ম্যানেজার লিখতে পারেন
   r = await call("POST", `${F}/entries`, { kind: "expense", amount: 50, category: "কাঁচা মরিচ", holder: "অন্য কেউ" }, asst);
   check("assistant holder is always self", r.data.payload.holder === "asst", r.data.payload);
@@ -201,11 +213,13 @@ const ROOT = path.join(__dirname, "..");
   r = await call("POST", "/api/v1/funds/catalog", { group: "বস্ত্র", name: "নতুন ধূপ" }, asst); check("catalog duplicate refused", r.s === 409, r.data);
   r = await call("POST", "/api/v1/funds/catalog", { name: "x" }, stranger); check("outsider cannot add to catalog", r.s === 403, r.data);
   r = await call("PATCH", `/api/v1/funds/catalog/${dhup}`, { price: 60 }, asst); check("assistant cannot edit catalog", r.s === 403, r.data);
-  r = await call("PATCH", `/api/v1/funds/catalog/${dhup}`, { price: 60 }, mgr); check("manager edits catalog", r.s === 200 && r.data.payload.price === 60, r.data);
+  r = await call("PATCH", `/api/v1/funds/catalog/${dhup}`, { price: 60 }, mgr); check("manager cannot edit shared catalog", r.s === 403, r.data);
+  r = await call("PATCH", `/api/v1/funds/catalog/${dhup}`, { price: 60 }, boss); check("super admin edits catalog", r.s === 200 && r.data.payload.price === 60, r.data);
   r = await call("POST", "/api/v1/funds/catalog", { list: "কালীপূজা", group: "প্রতিমা", name: "প্রতিমা" }, mgr); check("new list for another puja", r.s === 201, r.data);
   r = await call("GET", "/api/v1/funds/catalog", null, mgr); check("lists include new puja", r.data.payload.lists.join() === "দুর্গাপূজা,কালীপূজা", r.data.payload.lists);
-  r = await call("PATCH", "/api/v1/funds/catalog-group", { list: "কালীপূজা", from: "প্রতিমা", to: "মূর্তি" }, mgr); check("rename catalog group", r.data.payload?.changed === 1, r.data);
-  r = await call("DELETE", `/api/v1/funds/catalog/${dhup}`, null, mgr); check("manager removes from catalog", r.s === 200, r.data);
+  r = await call("PATCH", "/api/v1/funds/catalog-group", { list: "কালীপূজা", from: "প্রতিমা", to: "মূর্তি" }, boss); check("rename catalog group", r.data.payload?.changed === 1, r.data);
+  r = await call("DELETE", `/api/v1/funds/catalog/${dhup}`, null, mgr); check("manager cannot remove from catalog", r.s === 403, r.data);
+  r = await call("DELETE", `/api/v1/funds/catalog/${dhup}`, null, boss); check("super admin removes from catalog", r.s === 200, r.data);
   r = await call("POST", `${F}/items`, { name: "বিশেষ ফুল", group: "পূজার সামগ্রী", budget: 300, saveToCatalog: true }, asst); check("item saved to catalog too", r.s === 201, r.data);
   r = await call("GET", "/api/v1/funds/catalog", null, asst); check("catalog got the item", r.data.payload.items.some((i) => i.name === "বিশেষ ফুল" && i.price === 300 && i.group === "পূজার সামগ্রী"), r.data.payload.items.length);
 
@@ -355,6 +369,21 @@ const ROOT = path.join(__dirname, "..");
     r = await call("GET", F4, null, mgr); check("team sees cash checks; money unchanged", r.data.payload.cashChecks?.[0]?.diff === -50 && r.data.payload.totals.cash === 1300, r.data.payload.cashChecks);
     r = await call("GET", F4, null, viewer); check("public does not see cash checks", r.s === 200 && r.data.payload.cashChecks === undefined, r.data.payload.cashChecks);
     r = await call("GET", `${F4}/statement?holder=mgr`, null, mgr); check("statement shows its checks", r.data.payload.checks?.[0]?.counted === 1250, r.data.payload.checks); }
+
+  // শেষ তারিখ পেরোলে টিম আর লিখতে পারে না, অন্য ইভেন্টে টিমের কোনো ক্ষমতা নেই
+  { r = await call("POST", "/api/v1/funds", { title: "শেষ হয়ে যাওয়া পূজা", startDate: "2020-01-01", endDate: "2020-01-03", managers: ["mgr@rbc.com"], assistants: [{ email: "asst@rbc.com", name: "সহকারী" }] }, boss);
+    const FE = `/api/v1/funds/${r.data.payload._id}`;
+    r = await call("POST", `${FE}/entries`, { kind: "income", amount: 100 }, mgr); check("manager blocked after end date", r.s === 409, r.data);
+    r = await call("POST", `${FE}/entries`, { kind: "expense", amount: 100, category: "x" }, asst); check("assistant blocked after end date", r.s === 409, r.data);
+    r = await call("POST", `${FE}/items`, { name: "x" }, asst); check("no list items after end date", r.s === 409, r.data);
+    r = await call("PATCH", FE, { title: "বদল" }, mgr); check("manager cannot edit event after end", r.s === 409, r.data);
+    r = await call("GET", FE, null, mgr); check("ended event shows locked", r.data.payload.me.locked === true, r.data.payload.me);
+    r = await call("POST", `${FE}/entries`, { kind: "income", amount: 100 }, boss); check("super admin can still fix after end", r.s === 201, r.data);
+    r = await call("POST", "/api/v1/funds", { title: "অন্য পূজা", managers: ["boss@rbc.com"] }, boss);
+    const FO = `/api/v1/funds/${r.data.payload._id}`;
+    r = await call("POST", `${FO}/entries`, { kind: "income", amount: 100 }, mgr); check("manager of one event cannot write in another", r.s === 403, r.data);
+    r = await call("POST", `${FO}/review`, { ids: [], action: "approve" }, asst); check("assistant of one event cannot review another", r.s === 403, r.data);
+    r = await call("POST", `${FO}/items`, { name: "x" }, viewer); check("viewer cannot write", r.s === 403, r.data); }
 
   // চিরতরে মুছে ফেলা: কোথাও দেখা যায় না, ফেরানোও যায় না
   r = await call("POST", `${F2}/purge`, {}, mgr); check("only super admin purges", r.s === 403, r);

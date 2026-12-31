@@ -150,7 +150,7 @@ const ROOT = path.join(__dirname, "..");
     r = await call("POST", `${F}/plan`, { type: "gift", title: "চাল", person: "x" }, viewer); check("viewer cannot write plan", r.s === 403, r.data);
     r = await call("GET", `${F}/plan`, null, viewer); check("viewer reads plan, no phones", r.s === 200 && r.data.payload.items.length === 5 && !r.data.payload.items.some((x) => x.phone) && !r.data.payload.can.gift, r.data.payload.can);
     r = await call("GET", `${F}/plan`); check("plan needs login", r.s === 401, r.data);
-    r = await call("GET", `${F}/public`); check("public page off by default", r.s === 404, r.data);
+    r = await call("GET", `${F}/public`); check("public page: committee only, no plan items yet", r.s === 200 && r.data.payload.items.length === 0 && r.data.payload.committee[0].post === "সভাপতি" && r.data.payload.committee[0].phone === undefined, r.data);
     r = await call("PATCH", `${F}/plan/${prog}`, { visibility: "public" }, asst); check("assistant cannot open manager's item", r.s === 403, r.data);
     r = await call("PATCH", `${F}/plan/${prog}`, { visibility: "public" }, mgr); check("open one item", r.data.payload.visibility === "public" && r.data.payload.history.length === 2, r.data);
     r = await call("POST", `${F}/plan`, { type: "duty", title: "প্রসাদ বিতরণ", people: "মিতা", visibility: "public" }, mgr);
@@ -240,6 +240,8 @@ const ROOT = path.join(__dirname, "..");
   // তৈরি ফর্দ: প্রথমবার দুর্গাপূজার তালিকা বসে; টিমের যে কেউ যোগ করতে পারেন; ম্যানেজার বদলাতে/সরাতে পারেন
   r = await call("GET", "/api/v1/funds/catalog", null, asst); const cat = r.data.payload;
   check("catalog seeded and learns new names", cat.items.length > 118 && cat.items.some((i) => i.name === "কাঁচা মরিচ") && cat.lists[0] === "দুর্গাপূজা" && cat.can.add && !cat.can.edit, { n: cat.items?.length, can: cat.can });
+  { const n = (x) => cat.items.filter((i) => i.name === x).length;
+    check("catalog: combined items split, spelling fixed, grocery added", n("ফল (আপেল, কমলা, আঙুর, খেজুর ইত্যাদি)") === 0 && n("আপেল") === 1 && n("আঙুর") === 1 && n("মশার কয়েল") === 1 && n("মসুর ডাল") === 1 && n("প্রতিমা ঢাকার তাঁবু") === 1 && n("সাবান ও ভিম বার") === 0 && new Set(cat.items.map((i) => i.name)).size === cat.items.length, cat.items.length); }
   r = await call("POST", "/api/v1/funds/catalog", { group: "পূজার সামগ্রী", name: "নতুন ধূপ", unit: "প্যাকেট", price: 50 }, asst); check("member adds to catalog", r.s === 201, r.data);
   const dhup = r.data.payload[0]._id;
   r = await call("POST", "/api/v1/funds/catalog", { group: "বস্ত্র", name: "নতুন ধূপ" }, asst); check("catalog duplicate refused", r.s === 409, r.data);
@@ -423,7 +425,9 @@ const ROOT = path.join(__dirname, "..");
   r = await call("GET", F2, null, boss); check("purged invisible even to super admin", r.s === 404, r);
   r = await call("GET", "/api/v1/funds/trash", null, boss); check("purged not in trash", !r.data.payload.some((e) => e._id === id2), r.data);
   r = await call("POST", `${F2}/restore`, {}, boss); check("purged cannot be restored", r.s === 404, r);
-  check("data kept in database", Boolean(await db.client.db("rbcDatabase").collection("fundEvents").findOne({ _id: new (require("mongodb").ObjectId)(id2), purged: true })));
+  { const D = db.client.db("rbcDatabase"); const eid = new (require("mongodb").ObjectId)(id2);
+    const left = await Promise.all(["fundEntries", "fundItems", "fundPledges", "fundPlan"].map((n) => D.collection(n).countDocuments({ eventId: eid })));
+    check("purge removes event and all its data", !(await D.collection("fundEvents").findOne({ _id: eid })) && left.every((n) => n === 0), left); }
   r = await call("GET", "/cada/campaigns", null, boss); check("purged fund link gone from pronami page", !r.data.payload.find((x) => x._id === camp2)?.fund, r.data.payload);
 
   server.close(); await db.client.close(); await rs.stop();

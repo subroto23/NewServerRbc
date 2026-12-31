@@ -174,9 +174,11 @@ const publicPage = async (req, res, next) => {
       .project({ type: 1, title: 1, person: 1, people: 1, group: 1, date: 1, from: 1, to: 1, place: 1, status: 1, headcount: 1, qty: 1, unit: 1, purpose: 1, visibility: 1, public: 1 })
       .sort({ date: 1, from: 1 }).limit(1000).toArray();
     const rows = all.filter((r) => isPub(r, event)).map(({ visibility, public: _p, ...r }) => r);
-    if (!rows.length) throw createHttpError(404, "এই অনুষ্ঠানের পাতা খোলা নেই");
+    // কমিটি সবাই দেখতে পারেন (ফোন নম্বর ছাড়া)
+    const committee = (event.committee || []).filter((m) => m.name).map((m) => ({ name: m.name, post: m.post || "" }));
+    if (!rows.length && !committee.length) throw createHttpError(404, "এই অনুষ্ঠানের পাতা খোলা নেই");
     res.set("Cache-Control", "public, max-age=60");
-    res.send({ success: true, payload: { event: { _id: event._id, title: event.title, place: event.place || "", startDate: event.startDate || "", endDate: event.endDate || "" }, items: rows, today: h.today() } });
+    res.send({ success: true, payload: { event: { _id: event._id, title: event.title, place: event.place || "", startDate: event.startDate || "", endDate: event.endDate || "" }, committee, items: rows, today: h.today() } });
   } catch (e) {
     next(e);
   }
@@ -186,7 +188,7 @@ const publicPage = async (req, res, next) => {
 const publicList = async (req, res, next) => {
   try {
     const ids = (await Plan.aggregate([{ $match: { visibility: "public", cancelled: { $ne: true } } }, { $group: { _id: "$eventId" } }]).toArray()).map((x) => x._id);
-    const rows = await h.Events.find({ $or: [{ planPublic: true }, { _id: { $in: ids } }], deleted: { $ne: true }, hidden: { $ne: true }, purged: { $ne: true }, visibility: { $ne: "team" } })
+    const rows = await h.Events.find({ $or: [{ planPublic: true }, { _id: { $in: ids } }, { "committee.0": { $exists: true } }], deleted: { $ne: true }, hidden: { $ne: true }, purged: { $ne: true }, visibility: { $ne: "team" } })
       .project({ title: 1, place: 1, startDate: 1, endDate: 1 }).sort({ startDate: -1 }).limit(50).toArray();
     res.set("Cache-Control", "public, max-age=60");
     res.send({ success: true, payload: rows });

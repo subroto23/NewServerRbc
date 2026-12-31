@@ -110,7 +110,8 @@ const roleIn = (event, user) => {
   const manager = admin || (event.managers || []).some((p) => p.email === e);
   const assistant = !manager && (event.assistants || []).some((p) => p.email === e);
   // অনুষ্ঠান শেষ হলে টিম আর কিছু লিখতে বা বদলাতে পারেন না (শুধু সুপার অ্যাডমিন)
-  return { member: manager || assistant, manager, assistant, admin, locked: isOver(event) && !admin };
+  const former = !manager && !assistant && (event.formerTeam || []).some((p) => p.email === e);
+  return { member: manager || assistant, manager, assistant, admin, former, locked: isOver(event) && !admin };
 };
 
 const isAdmin = (req) => req.user?.role === "admin";
@@ -127,7 +128,8 @@ const needAdmin = (req) => {
 const FUND_ROLES = ["admin", "moderator", "rbc", "villagers"];
 const canView = (event, user) => {
   if (!user) return false;
-  if (roleIn(event, user).member) return true;
+  const r = roleIn(event, user);
+  if (r.member || r.former) return true;
   return FUND_ROLES.includes(user.role) && event.visibility !== "team";
 };
 
@@ -390,6 +392,7 @@ const publicEvent = (event, me) => ({
   // ইমেইল কাউকে দেখানো হয় না; টিমের সদস্যরা ইউজারনেম দেখেন
   managers: (event.managers || []).map((p) => teamView(p, me)),
   assistants: (event.assistants || []).map((p) => teamView(p, me)),
+  formerTeam: (event.formerTeam || []).map((p) => ({ ...teamView(p, me), role: p.role, removedAt: p.removedAt })),
   updatedAt: event.updatedAt,
   ...(event.hidden ? { hidden: true } : {}),
   ...(event.deleted ? { deleted: true } : {}),
@@ -479,6 +482,7 @@ const updateEvent = async (req, res, next) => {
     if (body.managers && !body.managers.length) throw createHttpError(400, "অন্তত একজন ম্যানেজার রাখুন");
     const managers = body.managers || event.managers || [];
     if (body.assistants || body.managers) body.assistants = (body.assistants || event.assistants || []).filter((a) => !managers.some((m) => m.email === a.email));
+    const former = body.assistants || body.managers ? await teamGuard(req, event, managers, body.assistants || event.assistants || []) : null;
     req.audit = { before: event, note: "ইভেন্ট তহবিলের তথ্য বদল" };
     const changes = diff(event, body);
     if (!changes.length) return res.send({ success: true, payload: event });
@@ -491,7 +495,7 @@ const updateEvent = async (req, res, next) => {
       ch.from = await name(ch.from);
       ch.to = await name(ch.to);
     }
-    await Events.updateOne({ _id: event._id }, { $set: { ...body, updatedAt: new Date(), updatedBy: who(req) }, $push: { history: trace(req, "update", changes) } });
+    await Events.updateOne({ _id: event._id }, { $set: { ...body, ...(former ? { formerTeam: former } : {}), updatedAt: new Date(), updatedBy: who(req) }, $push: { history: trace(req, "update", changes) } });
     res.send({ success: true, payload: { ...event, ...body } });
   } catch (e) {
     next(e);
@@ -589,6 +593,39 @@ const mapLinked = (event, campaign, people, pays) => {
 const fundForCampaign = (campaignId) => Events.findOne({ campaignId, deleted: { $ne: true }, purged: { $ne: true } });
 
 /** তহবিলে এখন কার হাতে কত টাকা (অনুমোদিত সব লেনদেন ও প্রণামীর জমা মিলিয়ে)। */
+/**
+ * টিম থেকে কাউকে বাদ দেওয়ার আগে পাহারা: যাঁর হাতে তহবিলের টাকা আছে বা যাঁর লেখা অনুমোদনের অপেক্ষায়,
+ * তাঁকে বাদ দেওয়া যায় না — আগে টাকা হস্তান্তর ও অনুমোদন শেষ করতে হয়। বাদ গেলে তিনি "আগের টিম"-এ থাকেন:
+ * তাঁর সব লেখা, হাতের হিসাব ও বিবরণী আগের মতোই থাকে, তিনি নিজে শুধু দেখতে পারেন।
+ */
+const teamGuard = async (req, event, managers, assistants) => {
+  const after = new Set([...managers, ...assistants].map((p) => p.email));
+  const before = [...(event.managers || []).map((p) => ({ ...p, role: "manager" })), ...(event.assistants || []).map((p) => ({ ...p, role: "assistant" }))];
+  const gone = before.filter((p) => p.email && !after.has(p.email));
+  if (!gone.length) return null;
+  const [entries, items, pledges, linked] = await Promise.all([
+    Entries.find({ eventId: event._id, status: "approved", ...LIVE }).toArray(),
+    Items.find({ eventId: event._id, removed: { $ne: true } }).toArray(),
+    Pledges.find({ eventId: event._id, ...LIVE }).toArray(),
+    linkedPronami(event),
+  ]);
+  const calc = computeTotals(event, entries.concat(linked.entries), items, pledges.concat(linked.pledges));
+  const problems = [];
+  for (const p of gone) {
+    const names = [p.name, p.username && `@${p.username}`, p.email, p.email.split("@")[0]].filter(Boolean);
+    const cash = calc.holders.filter((h) => names.includes(h.name)).reduce((a, h) => a + h.balance, 0);
+    const pending = await Entries.countDocuments({ eventId: event._id, status: "pending", "createdBy.email": p.email, ...LIVE });
+    const label = p.name || (p.username ? `@${p.username}` : p.email.split("@")[0]);
+    if (cash) problems.push(`${label}-এর হাতে এখনো ${cash} টাকার হিসাব আছে — আগে "হস্তান্তর" দিয়ে অন্য কারও হাতে দিন`);
+    if (pending) problems.push(`${label}-এর ${pending}টি লেখা অনুমোদনের অপেক্ষায় — আগে অনুমোদন বা বাতিল করুন`);
+  }
+  if (problems.length) throw createHttpError(409, `টিম থেকে বাদ দেওয়া যাবে না: ${problems.join("; ")}`);
+  const at = new Date();
+  const by = who(req);
+  const keep = (event.formerTeam || []).filter((f) => !after.has(f.email) && !gone.some((g) => g.email === f.email));
+  return [...keep, ...gone.map((p) => ({ email: p.email, name: p.name || "", username: p.username || "", role: p.role, removedAt: at, removedBy: by }))];
+};
+
 const holderCash = async (event, name) => {
   const [entries, items, pledges, linked] = await Promise.all([
     Entries.find({ eventId: event._id, status: "approved", ...LIVE }).toArray(),
@@ -731,7 +768,7 @@ const buildStatement = (event, entries, rawName) => {
 /** বিবরণী কে দেখবেন: ম্যানেজার সবারটা, সহকারী শুধু নিজেরটা। */
 const statementAccess = (me, user, name) => {
   if (!user) throw createHttpError(401, "লগইন করা প্রয়োজন");
-  if (!me.member) throw createHttpError(403, "শুধু এই তহবিলের টিম হিসাবের বিবরণী দেখতে পারেন");
+  if (!me.member && !me.former) throw createHttpError(403, "শুধু এই তহবিলের টিম হিসাবের বিবরণী দেখতে পারেন");
   if (!s(name, 120)) throw createHttpError(400, "কার বিবরণী, নাম দিন");
   if (!me.manager && s(name, 120) !== (user.name || user.email || "")) throw createHttpError(403, "সহকারী শুধু নিজের হাতের টাকার বিবরণী দেখতে পারেন");
 };

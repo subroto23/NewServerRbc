@@ -31,6 +31,8 @@ funds.patch("/catalog-group", signedIn, writeLimiter, c.catalogGroup);
 funds.patch("/catalog/:cid", signedIn, writeLimiter, c.catalogEdit);
 funds.delete("/catalog/:cid", signedIn, writeLimiter, c.catalogRemove);
 funds.get("/people", signedIn, c.findPeople);
+// সবার জন্য খোলা কর্মসূচির তালিকা ("/:id"-এর আগে)
+funds.get("/public-list", require("./plan").publicList);
 // সুপার অ্যাডমিন: লুকানো, মুছে ফেলা, ফিরিয়ে আনা
 funds.get("/trash", signedIn, c.trashEvents);
 funds.get("/:id", optionalAuth, c.overview);

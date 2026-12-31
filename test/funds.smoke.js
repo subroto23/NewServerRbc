@@ -153,6 +153,7 @@ const ROOT = path.join(__dirname, "..");
     r = await call("PATCH", `${F}/plan-public`, { on: true }, asst); check("assistant cannot open public page", r.s === 403, r.data);
     await call("PATCH", `${F}/plan-public`, { on: true }, mgr);
     r = await call("GET", `${F}/public`); const pub = r.data.payload;
+    r = await call("GET", "/api/v1/funds/public-list"); check("public list shows open event", r.s === 200 && r.data.payload.some((x) => String(x._id) === String(id)) && r.data.payload.every((x) => x.managers === undefined), r.data);
     check("public page shows only safe items", r.s === 200 && pub.items.length === 2 && pub.items.every((x) => ["program", "duty"].includes(x.type)) && !JSON.stringify(pub).includes("0170") && pub.totals === undefined, pub); }
 
   // কে খরচ করলেন: সহকারীর ক্ষেত্রে নিজের নাম নিজে থেকে বসে, অন্যের নাম লেখা যায় না; ম্যানেজার লিখতে পারেন

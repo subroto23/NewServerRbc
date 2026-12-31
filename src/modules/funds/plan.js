@@ -175,4 +175,16 @@ const publicPage = async (req, res, next) => {
   }
 };
 
-module.exports = { list, create, update, setPublic, publicPage, Plan, TYPES };
+/** GET /funds/public-list — যেসব অনুষ্ঠানের খোলা পাতা চালু (লগইন লাগে না): শুধু নাম, তারিখ, স্থান। */
+const publicList = async (req, res, next) => {
+  try {
+    const rows = await h.Events.find({ planPublic: true, deleted: { $ne: true }, hidden: { $ne: true }, purged: { $ne: true }, visibility: { $ne: "team" } })
+      .project({ title: 1, place: 1, startDate: 1, endDate: 1 }).sort({ startDate: -1 }).limit(50).toArray();
+    res.set("Cache-Control", "public, max-age=60");
+    res.send({ success: true, payload: rows });
+  } catch (e) {
+    next(e);
+  }
+};
+
+module.exports = { publicList, list, create, update, setPublic, publicPage, Plan, TYPES };

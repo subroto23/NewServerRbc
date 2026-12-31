@@ -113,7 +113,16 @@ const needAdmin = (req) => {
   if (!req.user) throw createHttpError(401, "লগইন করা প্রয়োজন");
   if (!isAdmin(req)) throw createHttpError(403, "শুধু সুপার অ্যাডমিন এটি করতে পারেন");
 };
-const canView = (event, user) => event.visibility === "public" || (user && (event.visibility === "members" || roleIn(event, user).member));
+/**
+ * তহবিল শুধু লগইন করা ব্যবহারকারীরা দেখেন, তবে "সাধারণ সদস্য" (role: user) নন।
+ * ইভেন্টের ম্যানেজার/সহকারী হলে role যা-ই হোক দেখতে পারেন। "team" ইভেন্ট শুধু টিম দেখে।
+ */
+const FUND_ROLES = ["admin", "moderator", "rbc", "villagers"];
+const canView = (event, user) => {
+  if (!user) return false;
+  if (roleIn(event, user).member) return true;
+  return FUND_ROLES.includes(user.role) && event.visibility !== "team";
+};
 
 const loadEvent = async (req) => {
   const id = oid(req.params.id);

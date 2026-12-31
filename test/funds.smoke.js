@@ -39,12 +39,17 @@ const ROOT = path.join(__dirname, "..");
   const mgr = await login("mgr@rbc.com");
   const asst = await login("asst@rbc.com");
   const stranger = await login("x@rbc.com");
+  const viewer = await login("view@rbc.com");
+  await db.authUser.updateOne({ email: "view@rbc.com" }, { $set: { role: "rbc" } });
 
   let r = await call("POST", "/api/v1/funds", { title: "দুর্গাপূজা" }, mgr); check("only site admin creates events", r.s === 403, r);
   r = await call("POST", "/api/v1/funds", { title: "দুর্গাপূজা ২০২৬", openingBalance: 1000, managers: ["mgr@rbc.com"], assistants: [{ email: "asst@rbc.com", name: "সহকারী" }], committee: [{ name: "রহিম", post: "সভাপতি" }] }, boss);
   check("admin creates event", r.s === 201, r); const id = r.data.payload._id; const F = `/api/v1/funds/${id}`;
 
-  r = await call("GET", F); check("public sees event without login", r.s === 200 && r.data.payload.totals.cash === 1000, r);
+  r = await call("GET", F); check("no login: fund hidden", r.s === 401, r);
+  r = await call("GET", F, null, stranger); check("general member (user role) blocked", r.s === 403, r);
+  r = await call("GET", "/api/v1/funds", null, stranger); check("general member list empty", r.s === 200 && r.data.payload.length === 0, r);
+  r = await call("GET", F, null, viewer); check("club member sees event", r.s === 200 && r.data.payload.totals.cash === 1000, r);
   check("public cannot see emails", !JSON.stringify(r.data.payload.event).includes("@"), r.data.payload.event);
 
   // ফর্দ ও ধার্য চাঁদা
@@ -60,8 +65,8 @@ const ROOT = path.join(__dirname, "..");
   r = await call("POST", `${F}/entries`, { kind: "income", amount: 400, pledgeId: karim }, asst);
   check("assistant entry pending", r.s === 201 && r.data.payload.status === "pending" && r.data.payload.party === "করিম", r); const inc = r.data.payload._id;
   r = await call("POST", `${F}/entries`, { kind: "income", amount: 5000, source: "guest", party: "অতিথি" }, asst); const guest = r.data.payload._id;
-  r = await call("GET", F); check("pending not counted", r.data.payload.totals.income === 0, r.data.payload.totals);
-  r = await call("GET", `${F}/entries`); check("public sees no pending", r.data.payload.total === 0, r);
+  r = await call("GET", F, null, viewer); check("pending not counted", r.data.payload.totals.income === 0, r.data.payload.totals);
+  r = await call("GET", `${F}/entries`, null, viewer); check("public sees no pending", r.data.payload.total === 0, r);
   r = await call("POST", `${F}/review`, { ids: [inc, guest] }, asst); check("assistant cannot approve", r.s === 403, r);
   r = await call("POST", `${F}/review`, { ids: [inc, guest], action: "approve" }, mgr); check("manager bulk approves", r.data.payload?.changed === 2, r);
   r = await call("PATCH", `${F}/entries/${inc}`, { amount: 1 }, asst); check("assistant cannot edit approved", r.s === 403, r);
@@ -75,7 +80,7 @@ const ROOT = path.join(__dirname, "..");
   await call("POST", `${F}/entries`, { kind: "expense", amount: 21000, itemId: protima }, mgr);
   r = await call("POST", `${F}/entries`, { kind: "refund", amount: 10 }, mgr); check("refund needs advance", r.s === 400, r);
 
-  r = await call("GET", F); const o = r.data.payload; const t = o.totals;
+  r = await call("GET", F, null, viewer); const o = r.data.payload; const t = o.totals;
   check("income", t.income === 5400, t);
   check("expense", t.expense === 27500, t);
   // 1000 + 5400 + 500 - (3000 + 4000 + 21000)
@@ -89,19 +94,19 @@ const ROOT = path.join(__dirname, "..");
   r = await call("POST", `${F}/review`, { ids: [inc], action: "reject" }, mgr); check("reject needs reason", r.s === 400, r);
   r = await call("POST", `${F}/review`, { ids: [inc], action: "reject", reason: "ভুল" }, mgr); check("reject", r.data.payload.changed === 1, r);
   r = await call("PATCH", `${F}/entries/${guest}`, { amount: 5500, note: "ঠিক করা হলো" }, mgr); check("manager edits approved", r.s === 200, r);
-  r = await call("GET", `${F}/entries?kind=income&status=approved`);
+  r = await call("GET", `${F}/entries?kind=income&status=approved`, null, viewer);
   { const g = r.data.payload.items.find((x) => x._id === guest); const h = g.history.find((x) => x.action === "update");
     check("history keeps before/after", h && h.changes.some((c) => c.field === "amount" && c.from === 5000 && c.to === 5500), g.history);
     check("public history has no emails", !JSON.stringify(g).includes("@"), g); }
   r = await call("DELETE", `${F}/entries/${guest}`, null, mgr); check("only super admin deletes entries", r.s === 403, r);
   r = await call("DELETE", `${F}/entries/${guest}`, null, boss); check("super admin deletes entry", r.s === 200, r);
-  r = await call("GET", F); check("deleted entry leaves totals", r.data.payload.totals.income === 0, r.data.payload.totals);
+  r = await call("GET", F, null, viewer); check("deleted entry leaves totals", r.data.payload.totals.income === 0, r.data.payload.totals);
   r = await call("GET", `${F}/entries`, null, mgr); check("deleted entry not listed", !r.data.payload.items.some((x) => x._id === guest), r.data);
   r = await call("PATCH", `${F}/entries/${guest}`, { note: "x" }, mgr); check("deleted entry cannot be edited", r.s === 404, r);
   r = await call("GET", `${F}/trash`, null, mgr); check("trash is super admin only", r.s === 403, r);
   r = await call("GET", `${F}/trash`, null, boss); check("trash lists entry", r.data.payload.some((x) => x.kind === "entry" && x._id === guest && x.amount === 5500), r.data);
   r = await call("POST", `${F}/restore`, { kind: "entry", rid: guest }, boss); check("restore entry", r.s === 200, r);
-  r = await call("GET", F); check("rejected removed from totals", r.data.payload.totals.income === 5500, r.data.payload.totals);
+  r = await call("GET", F, null, viewer); check("rejected removed from totals", r.data.payload.totals.income === 5500, r.data.payload.totals);
 
   // টাকা কার হাতে, হস্তান্তর, আর একই জিনিস কয়েকবারে কেনা
   r = await call("POST", `${F}/items`, { name: "কাঁচা মরিচ" }, mgr); const morich = r.data.payload[0]._id;
@@ -110,12 +115,12 @@ const ROOT = path.join(__dirname, "..");
   await call("POST", `${F}/entries`, { kind: "expense", amount: 100, itemId: morich, qtyNum: 1, qtyUnit: "কেজি", holder: "সুব্রত", date: "2026-10-10" }, mgr);
   await call("POST", `${F}/entries`, { kind: "expense", amount: 89, itemId: morich, qtyNum: 500, qtyUnit: "গ্রাম", holder: "সুব্রত", date: "2026-10-12" }, mgr);
   r = await call("POST", `${F}/entries`, { kind: "handover", amount: 5, holder: "বাদল" }, mgr); check("handover needs both names", r.s === 400, r);
-  r = await call("GET", F); { const o2 = r.data.payload; const m = o2.items.find((i) => i.name === "কাঁচা মরিচ");
+  r = await call("GET", F, null, viewer); { const o2 = r.data.payload; const m = o2.items.find((i) => i.name === "কাঁচা মরিচ");
     check("quantities add up across units", m.spent === 189 && m.bought.mass === 1500 && m.payments === 2, m);
     const h = Object.fromEntries(o2.holders.map((x) => [x.name, x.balance]));
     check("money in each hand", h["বাদল"] === 7000 && h["সুব্রত"] === 2811, o2.holders);
     check("handover does not change fund total", o2.totals.income === 15500, o2.totals); }
-  r = await call("GET", `${F}/entries?holder=${encodeURIComponent("সুব্রত")}`); check("filter by holder", r.data.payload.total === 3, r.data.payload.total);
+  r = await call("GET", `${F}/entries?holder=${encodeURIComponent("সুব্রত")}`, null, viewer); check("filter by holder", r.data.payload.total === 3, r.data.payload.total);
 
   // কে খরচ করলেন: সহকারীর ক্ষেত্রে নিজের নাম নিজে থেকে বসে, অন্যের নাম লেখা যায় না; ম্যানেজার লিখতে পারেন
   r = await call("POST", `${F}/entries`, { kind: "expense", amount: 50, category: "কাঁচা মরিচ", holder: "অন্য কেউ" }, asst);
@@ -129,7 +134,7 @@ const ROOT = path.join(__dirname, "..");
   const camp = (await db.pronamiCampaigns.insertOne({ name: "দুর্গা পূজা", year: 2026, status: "active", published: true, current: true })).insertedId;
   const ram = (await db.Cada.insertOne({ campaignId: camp, name: "রাম", fixedTk: 1000, paidTk: 600 })).insertedId;
   await db.cadaPayments.insertOne({ cadaId: ram, name: "রাম", amount: 600, date: "2026-10-05", createdBy: { email: "mgr@rbc.com", name: "মানিক" }, createdAt: new Date() });
-  r = await call("GET", F); const before = r.data.payload.totals.income;
+  r = await call("GET", F, null, viewer); const before = r.data.payload.totals.income;
   r = await call("GET", "/api/v1/funds/campaigns", null, mgr); check("campaign options", r.data.payload.length === 1, r);
   const old24 = (await db.pronamiCampaigns.insertOne({ name: "দুর্গা পূজা", year: 2024, status: "active" })).insertedId;
   r = await call("PATCH", F, { campaignId: String(old24) }, mgr); check("old year list cannot be linked from settings", r.s === 409, r.data);
@@ -137,15 +142,15 @@ const ROOT = path.join(__dirname, "..");
   r = await call("PATCH", F, { campaignId: String(camp) }, mgr); check("link pronami list", r.s === 200, r);
   r = await call("GET", "/api/v1/funds/campaigns", null, mgr); { const o = r.data.payload.find((x) => x._id === String(camp)); check("options say year and linked fund", o?.year === 2026 && o?.fund?._id === F.split("/").pop(), o); }
   r = await call("PATCH", F, { campaignId: null }, mgr); check("manager cannot unlink", r.s === 403, r.data);
-  r = await call("GET", F); { const o3 = r.data.payload;
+  r = await call("GET", F, null, viewer); { const o3 = r.data.payload;
     const p = o3.pledges.find((x) => x.name === "রাম");
     check("pronami pledges appear", p && p.linked && p.amount === 1000 && p.paid === 600 && p.due === 400, o3.pledges);
     check("pronami payments counted as income", o3.totals.income === before + 600 && o3.bySource.some((s) => s.key === "chada"), o3.totals);
     check("pronami money in collector's hand", o3.holders.some((h) => h.name === "মানিক" && h.received === 600), o3.holders);
     check("linked campaign shown", o3.event.campaign?.title === "দুর্গা পূজা ২০২৬", o3.event); }
-  r = await call("GET", `${F}/entries?kind=income`); check("pronami payments listed", r.data.payload.items.some((x) => x.linked && x.party === "রাম"), r.data.payload.total);
+  r = await call("GET", `${F}/entries?kind=income`, null, viewer); check("pronami payments listed", r.data.payload.items.some((x) => x.linked && x.party === "রাম"), r.data.payload.total);
   r = await call("POST", `${F}/entries`, { kind: "income", amount: 100, pledgeId: String(ram) }, mgr); check("pronami chada must be entered in pronami list", r.s === 400, r);
-  r = await call("PATCH", F, { campaignId: null }, boss); r = await call("GET", F); check("unlink pronami list", r.data.payload.totals.income === before, r.data.payload.totals);
+  r = await call("PATCH", F, { campaignId: null }, boss); r = await call("GET", F, null, viewer); check("unlink pronami list", r.data.payload.totals.income === before, r.data.payload.totals);
 
 
   // ইউজারনেম: লগইনে নিজে থেকে তৈরি, অনন্য, বদলানো যায়, আগে থেকে থাকলে জানায়
@@ -206,7 +211,7 @@ const ROOT = path.join(__dirname, "..");
 
   r = await call("PATCH", F, { visibility: "team" }, asst); check("assistant cannot change event", r.s === 403, r);
   r = await call("PATCH", F, { visibility: "team" }, mgr); check("manager can change event", r.s === 200, r);
-  r = await call("GET", F); check("team-only hidden from public", r.s === 401, r);
+  r = await call("GET", F); check("team-only hidden from anonymous", r.s === 401, r);
   r = await call("GET", F, null, stranger); check("team-only hidden from others", r.s === 403, r);
   r = await call("GET", "/api/v1/funds", null, asst); check("list shows my event", r.data.payload.length === 1 && r.data.payload[0].me.assistant, r);
   r = await call("GET", F, null, mgr); check("event history recorded", r.data.payload.event.history.length === 5 && r.data.payload.event.history[4].changes[0].field === "visibility", r.data.payload.event.history);
@@ -348,7 +353,7 @@ const ROOT = path.join(__dirname, "..");
     r = await call("POST", `${F4}/cash-checks`, { holder: "mgr", counted: 1250, note: "গুনে কম" }, mgr);
     check("cash check stores expected/counted/diff", r.s === 201 && r.data.payload.expected === 1300 && r.data.payload.diff === -50, r.data);
     r = await call("GET", F4, null, mgr); check("team sees cash checks; money unchanged", r.data.payload.cashChecks?.[0]?.diff === -50 && r.data.payload.totals.cash === 1300, r.data.payload.cashChecks);
-    r = await call("GET", F4); check("public does not see cash checks", r.s === 200 && r.data.payload.cashChecks === undefined, r.data.payload.cashChecks);
+    r = await call("GET", F4, null, viewer); check("public does not see cash checks", r.s === 200 && r.data.payload.cashChecks === undefined, r.data.payload.cashChecks);
     r = await call("GET", `${F4}/statement?holder=mgr`, null, mgr); check("statement shows its checks", r.data.payload.checks?.[0]?.counted === 1250, r.data.payload.checks); }
 
   // চিরতরে মুছে ফেলা: কোথাও দেখা যায় না, ফেরানোও যায় না

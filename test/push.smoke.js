@@ -62,8 +62,25 @@ const ROOT = path.join(__dirname, "..");
     batches = []; r = await get(url);
     check(`${url} reaches everyone`, r.s === 200 && r.data.successCount === 1198 && batches.flat().every((x) => x.notification.body && !/undefined/.test(x.notification.title)), r.data);
   }
+  const clearRuns = () => db.client.db("rbcDatabase").collection("_jobRuns").deleteMany({});
+  batches = [];
+  const twice = await Promise.all([get("/api/v1/daily/wish"), get("/api/v1/events-message")]);
+  check("a second timer on the same day sends nothing", twice.every((x) => x.s === 200 && x.data.skipped) && !batches.length, twice);
+  await clearRuns(); batches = [];
+  const race = await Promise.all([1, 2, 3, 4].map(() => get("/api/v1/daily/wish")));
+  check("four timers at the same moment: one sends", race.filter((x) => x.data.skipped).length === 3 && batches.flat().length === 1198, race.map((x) => x.data));
+  await db.client.db("rbcDatabase").collection("_jobRuns").updateOne({ _id: "daily/wish" }, { $set: { day: "2020-01-01" } });
+  batches = []; r = await get("/api/v1/daily/wish"); check("the next day it runs again", !r.data.skipped && batches.flat().length === 1198, r.data);
+  const oncePerDay = require(path.join(ROOT, "Middleware/oncePerDay"));
+  const attempt = (code) => new Promise((done) => {
+    const res = { statusCode: 200, status(c) { this.statusCode = c; return this; }, json: (b) => done(b) };
+    oncePerDay("broken")({}, res, () => res.status(code).json({ ran: true }));
+  });
+  await attempt(500); check("a failed run may be tried again, a good one not", (await attempt(200)).ran && (await attempt(200)).skipped, {});
+
   r = await get("/api/v1/check-birthday-death"); check("birthday check answers with an empty list", r.s === 200 && r.data.birthdayCount === 0, r);
   await db.villagePeople.insertOne({ name: "রহিম", dateOfBirth: `1990${dhakaDay().slice(4)}`, isAlive: true });
+  await clearRuns();
   batches = []; r = await get("/api/v1/check-birthday-death");
   check("today's birthday goes to everyone", r.data.birthdayCount === 1 && r.data.birthdays[0].age === Number(dhakaDay().slice(0, 4)) - 1990 && batches.flat().length === 1198, r.data);
 

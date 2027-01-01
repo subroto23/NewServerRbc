@@ -242,9 +242,14 @@ const ROOT = path.join(__dirname, "..");
 
   // তৈরি ফর্দ: প্রথমবার দুর্গাপূজার তালিকা বসে; টিমের যে কেউ যোগ করতে পারেন; ম্যানেজার বদলাতে/সরাতে পারেন
   r = await call("GET", "/api/v1/funds/catalog", null, asst); const cat = r.data.payload;
-  check("catalog seeded and learns new names", cat.items.length > 118 && cat.items.some((i) => i.name === "কাঁচা মরিচ") && cat.lists[0] === "দুর্গাপূজা" && cat.can.add && !cat.can.edit, { n: cat.items?.length, can: cat.can });
+  check("catalog seeded and learns new names", cat.items.length > 118 && cat.items.some((i) => i.name === "কাঁচা মরিচ") && cat.lists.join() === "ফর্দ" && cat.can.add && !cat.can.edit, { n: cat.items?.length, can: cat.can });
   { const n = (x) => cat.items.filter((i) => i.name === x).length;
-    check("catalog: combined items split, spelling fixed, grocery added", n("ফল (আপেল, কমলা, আঙুর, খেজুর ইত্যাদি)") === 0 && n("আপেল") === 1 && n("আঙুর") === 1 && n("মশার কয়েল") === 1 && n("মসুর ডাল") === 1 && n("প্রতিমা ঢাকার তাঁবু") === 1 && n("সাবান ও ভিম বার") === 0 && new Set(cat.items.map((i) => i.name)).size === cat.items.length, cat.items.length); }
+    check("catalog: combined items split, spelling fixed, grocery added", n("ফল (আপেল, কমলা, আঙুর, খেজুর ইত্যাদি)") === 0 && n("আপেল") === 1 && n("আঙুর") === 1 && n("মশার কয়েল") === 1 && n("মসুর ডাল") === 1 && n("প্রতিমা ঢাকার তাঁবু") === 1 && n("সাবান ও ভিম বার") === 0 && new Set(cat.items.map((i) => i.name)).size === cat.items.length, cat.items.length);
+    const key = (x) => String(x).toLowerCase().replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+    const keys = cat.items.map((i) => key(i.name));
+    check("catalog: one list, no duplicate item in two groups", new Set(keys).size === keys.length && cat.items.length > 1800 && n("আতপ চাল") === 1 && n("আতপ চাল (ভোগ)") === 0 && n("মুগ ডাল") === 1 && n("মুগ ডাল (খিচুড়ি)") === 0, { n: cat.items.length, dups: keys.filter((k, i) => keys.indexOf(k) !== i).slice(0, 5) });
+    const g = (x) => cat.items.find((i) => i.name === x)?.group;
+    check("catalog: vegetables in কাঁচা বাজার, grocery in মুদি বাজার, fruits in ফলমূল", ["গাজর", "টমেটো", "শিম", "ফুলকপি", "বাঁধাকপি", "আদা", "করলা"].every((x) => g(x) === "কাঁচা বাজার") && g("আপেল") === "ফলমূল" && g("জিরা") === "মুদি বাজার", ["গাজর", "আদা", "আপেল"].map(g)); }
   r = await call("POST", "/api/v1/funds/catalog", { group: "পূজার সামগ্রী", name: "নতুন ধূপ", unit: "প্যাকেট", price: 50 }, asst); check("member adds to catalog", r.s === 201, r.data);
   const dhup = r.data.payload[0]._id;
   r = await call("POST", "/api/v1/funds/catalog", { group: "বস্ত্র", name: "নতুন ধূপ" }, asst); check("catalog duplicate refused", r.s === 409, r.data);
@@ -252,9 +257,10 @@ const ROOT = path.join(__dirname, "..");
   r = await call("PATCH", `/api/v1/funds/catalog/${dhup}`, { price: 60 }, asst); check("assistant cannot edit catalog", r.s === 403, r.data);
   r = await call("PATCH", `/api/v1/funds/catalog/${dhup}`, { price: 60 }, mgr); check("manager cannot edit shared catalog", r.s === 403, r.data);
   r = await call("PATCH", `/api/v1/funds/catalog/${dhup}`, { price: 60 }, boss); check("super admin edits catalog", r.s === 200 && r.data.payload.price === 60, r.data);
-  r = await call("POST", "/api/v1/funds/catalog", { list: "কালীপূজা", group: "প্রতিমা", name: "প্রতিমা" }, mgr); check("new list for another puja", r.s === 201, r.data);
-  r = await call("GET", "/api/v1/funds/catalog", null, mgr); check("lists include new puja", r.data.payload.lists.join() === "দুর্গাপূজা,কালীপূজা", r.data.payload.lists);
-  r = await call("PATCH", "/api/v1/funds/catalog-group", { list: "কালীপূজা", from: "প্রতিমা", to: "মূর্তি" }, boss); check("rename catalog group", r.data.payload?.changed === 1, r.data);
+  r = await call("POST", "/api/v1/funds/catalog", { list: "কালীপূজা", group: "প্রতিমা", name: "নতুন মূর্তির রং" }, mgr); check("no separate lists: goes into the one ফর্দ", r.s === 201 && r.data.payload[0].list === "ফর্দ", r.data);
+  r = await call("POST", "/api/v1/funds/catalog", { group: "ভোগ রান্না", name: "আতপ চাল (পায়েস)" }, mgr); check("same item under another name refused", r.s === 409, r.data);
+  r = await call("GET", "/api/v1/funds/catalog", null, mgr); check("only one list", r.data.payload.lists.join() === "ফর্দ", r.data.payload.lists);
+  r = await call("PATCH", "/api/v1/funds/catalog-group", { from: "বস্ত্র", to: "কাপড়চোপড়" }, boss); check("rename catalog group", r.data.payload?.changed > 0, r.data);
   r = await call("DELETE", `/api/v1/funds/catalog/${dhup}`, null, mgr); check("manager cannot remove from catalog", r.s === 403, r.data);
   r = await call("DELETE", `/api/v1/funds/catalog/${dhup}`, null, boss); check("super admin removes from catalog", r.s === 200, r.data);
   r = await call("POST", `${F}/items`, { name: "বিশেষ ফুল", group: "পূজার সামগ্রী", budget: 300, saveToCatalog: true }, asst); check("item saved to catalog too", r.s === 201, r.data);

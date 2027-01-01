@@ -100,9 +100,9 @@ const committee = (list) =>
     .map((m) => ({ name: s(m?.name, 120), post: s(m?.post, 80), phone: s(m?.phone, 30) }))
     .filter((m) => m.name);
 
-/** এই ব্যবহারকারী ইভেন্টে কী করতে পারেন। সাইটের অ্যাডমিন সব ইভেন্টের ম্যানেজার। */
 /** শেষ তারিখ দেওয়া থাকলে এবং সেই দিন (ঢাকার সময়) পেরিয়ে গেলে। */
 const isOver = (event) => ISO.test(event.endDate || "") && today() > event.endDate;
+/** এই ব্যবহারকারী ইভেন্টে কী করতে পারেন। সাইটের অ্যাডমিন সব ইভেন্টের ম্যানেজার। */
 const roleIn = (event, user) => {
   if (!user) return { member: false, manager: false, assistant: false, admin: false, locked: false };
   const e = (user.email || "").toLowerCase();

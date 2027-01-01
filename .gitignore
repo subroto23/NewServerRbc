@@ -134,6 +134,7 @@ firebase-adminsdk*.json
 firebase-adminsdk.json
 .env
 .env*
+!.env.example
 
 # Google service account keys
 concrete-spider-*.json

@@ -272,6 +272,18 @@ const ROOT = path.join(__dirname, "..");
   r = await call("GET", F, null, stranger); check("team-only hidden from others", r.s === 403, r);
   r = await call("GET", "/api/v1/funds", null, asst); check("list shows my event", r.data.payload.length === 1 && r.data.payload[0].me.assistant, r);
   r = await call("GET", F, null, mgr); check("event history recorded", r.data.payload.event.history.length === 5 && r.data.payload.event.history[4].changes[0].field === "visibility", r.data.payload.event.history);
+  // কারা দেখবেন: ক্লাবের সদস্য / অ্যাডমিন ও মডারেটর / লগইন করা সবাই (খোলা পাতা বন্ধ)
+  r = await call("PATCH", F, { visibility: "club" }, mgr); check("set club-only", r.s === 200 && r.data.payload.visibility === "club", r.data);
+  r = await call("GET", F, null, viewer); check("club member sees club-only", r.s === 200, r.s);
+  r = await call("GET", `${F}/public`); check("club-only: no open page", r.s === 404, r.s);
+  r = await call("PATCH", F, { visibility: "leaders" }, mgr);
+  r = await call("GET", F, null, viewer); check("club member cannot see leaders-only", r.s === 403, r.s);
+  r = await call("GET", F, null, mgr); check("team still sees leaders-only", r.s === 200, r.s);
+  r = await call("PATCH", F, { visibility: "members" }, mgr);
+  r = await call("GET", `${F}/public`); check("members: no open page", r.s === 404, r.s);
+  r = await call("GET", "/api/v1/funds/public-list"); check("members: not in public list", !r.data.payload.some((x) => String(x._id) === String(id)), r.data);
+  r = await call("GET", F, null, viewer); check("members: club member sees", r.s === 200, r.s);
+  r = await call("PATCH", F, { visibility: "team" }, mgr);
 
   // সুপার অ্যাডমিন: খরচ লেখা খাত ও ধার্য নাম মুছে ফেলা, ইভেন্ট লুকানো ও মুছে ফেলা, আবার ফিরিয়ে আনা
   r = await call("DELETE", `${F}/items/${dhak}`, null, boss); check("super admin removes item even with spending", r.s === 200, r.data);

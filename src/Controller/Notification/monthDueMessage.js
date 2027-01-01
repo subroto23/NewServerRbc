@@ -1,7 +1,7 @@
 const { defaultNotificationImage } = require("../../secret");
-const { notification, monthcada } = require("../../Dbconfig/DatabaseConfig");
+const { notification } = require("../../Dbconfig/DatabaseConfig");
 const MonthCadaAdminGetController = require("../MonthCadaController/MonthCadaAdminGetController");
-const sendSinglePushNotification = require("./singlePushNotification");
+const { buildMessage, sendMessages } = require("../../lib/push");
 
 const sendMonthDueMessage = async (req, res) => {
   try {
@@ -29,7 +29,7 @@ const sendMonthDueMessage = async (req, res) => {
 
     // ব্যক্তিগত বকেয়ার বার্তা: যাচাই করা ডিভাইস থাকলে শুধু সেগুলোতে
     const trusted = new Set(users.filter((u) => u.verified !== false).map((u) => u.email));
-    const results = [];
+    const rows = [];
     for (const user of users) {
       const email = user.email;
       const token = user.token;
@@ -53,36 +53,14 @@ const sendMonthDueMessage = async (req, res) => {
         message = `আপনি নিয়মিতভাবে আপনার মাসিক চাঁদা পরিশোধ করে ক্লাবের প্রতি যে দায়িত্ববোধ ও ভালোবাসা দেখিয়েছেন, তার জন্য রূপসী বাংলা ক্লাব আন্তরিক কৃতজ্ঞতা প্রকাশ করছে। আপনার এই অবদান আমাদের পথচলাকে আরও সুন্দর ও শক্তিশালী করে`;
       }
 
-      try {
-        const result = await sendSinglePushNotification({
-          token,
-          title,
-          message,
-          room: "month_due",
-          senderId: "system",
-          senderName: "Rupashi Bangla Club",
-          deepLink: "",
-          imageLink:
-            defaultNotificationImage,
-        });
-
-        results.push({
-          email,
-          name,
-          success: true,
-          monthCount: match.monthCount,
-          type: match.monthCount > 0 ? "due" : "no-due",
-        });
-      } catch (err) {
-        results.push({
-          email,
-          name,
-          success: false,
-          error: err.message,
-        });
-      }
+      rows.push({
+        info: { email, name, monthCount: match.monthCount, type: match.monthCount > 0 ? "due" : "no-due" },
+        message: buildMessage({ token, title, body: message, image: defaultNotificationImage }),
+      });
     }
 
+    const sent = await sendMessages(rows.map((r) => r.message));
+    const results = rows.map((r, i) => ({ ...r.info, ...sent.results[i] }));
     const successCount = results.filter((r) => r.success).length;
 
     return res.status(200).json({

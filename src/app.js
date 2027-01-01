@@ -190,6 +190,9 @@ app.use("/api/v1/backup", require("./modules/backup/route"));
 // মুছে ফেলা তথ্য দেখা ও ফেরানো (সুপার অ্যাডমিন)
 app.use("/api/v1/trash", require("./modules/trash/route"));
 
+// সার্ভারের ঠিকানা বদলালে অ্যাপকে নতুন ঠিকানা জানানো (সুপার অ্যাডমিন)
+app.use("/api/v1/server", require("./modules/serverAddress/route"));
+
 app.use(notFound);
 app.use(errorHandler);
 

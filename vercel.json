@@ -2,5 +2,11 @@
   "version": 2,
   "builds": [{ "src": "index.js", "use": "@vercel/node" }],
   "routes": [{ "src": "/(.*)", "dest": "index.js" }],
-  "crons": [{ "path": "/api/v1/backup/sheets", "schedule": "30 20 * * *" }]
+  "crons": [
+    { "path": "/api/v1/backup/sheets", "schedule": "30 20 * * *" },
+    { "path": "/api/v1/daily/wish", "schedule": "0 1 * * *" },
+    { "path": "/api/v1/events-message", "schedule": "30 1 * * *" },
+    { "path": "/api/v1/check-birthday-death", "schedule": "0 2 * * *" },
+    { "path": "/api/v1/daily/wish/evening", "schedule": "0 12 * * *" }
+  ]
 }

@@ -10,6 +10,7 @@ const sendDailyEveningWishNotification = require("../../Controller/Notification/
 const VerifyToken = require("../../../Middleware/verifyToken");
 const requireRole = require("../../../Middleware/requireRole");
 const cronAuth = require("../../../Middleware/cronAuth");
+const oncePerDay = require("../../../Middleware/oncePerDay");
 const optionalAuth = require("../../../Middleware/optionalAuth");
 const { writeLimiter } = require("../../../Middleware/security");
 const { ACCESS } = require("../../lib/roles");
@@ -22,11 +23,12 @@ notificaionRoute.get("/device/token", requireRole(ACCESS.admin), notificationGet
 notificaionRoute.post("/notification", writeLimiter, optionalAuth, notificationPostController);
 notificaionRoute.post("/chat/notification", VerifyToken, writeLimiter, chatNotificationController);
 
-// Scheduled jobs (called by the cron service with CRON_SECRET).
-notificaionRoute.get("/daily/wish", cronAuth, sendDailyWishNotification);
-notificaionRoute.get("/daily/wish/evening", cronAuth, sendDailyEveningWishNotification);
-notificaionRoute.get("/check-birthday-death", cronAuth, birthdayDeathAnniversaryHandler);
-notificaionRoute.get("/events-message", cronAuth, sendDailyEventNotifications);
-notificaionRoute.get("/month-due-message", cronAuth, sendMonthDueMessage);
+// Scheduled jobs: vercel.json calls them (except month-due) with CRON_SECRET; an
+// outside timer may call them too, each still runs once a day.
+notificaionRoute.get("/daily/wish", cronAuth, oncePerDay("daily/wish"), sendDailyWishNotification);
+notificaionRoute.get("/daily/wish/evening", cronAuth, oncePerDay("daily/wish/evening"), sendDailyEveningWishNotification);
+notificaionRoute.get("/check-birthday-death", cronAuth, oncePerDay("check-birthday-death"), birthdayDeathAnniversaryHandler);
+notificaionRoute.get("/events-message", cronAuth, oncePerDay("events-message"), sendDailyEventNotifications);
+notificaionRoute.get("/month-due-message", cronAuth, oncePerDay("month-due-message"), sendMonthDueMessage);
 
 module.exports = notificaionRoute;

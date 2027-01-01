@@ -27,7 +27,7 @@ const newsPostController = async (req, res, next) => {
       await sendPushNotification({
         title: title ||  `রূপসী বাংলা ক্লাবের ওয়েবসাইটে ${createdBy} পোস্ট করেছেন`,
         description: details || `পোস্টটি দেখতে ওয়েবসাইট ভিজিট করুন`,
-        deepLink: `${clientUrl}/post/view/${publishNews?.id}` || "",
+        deepLink: `${clientUrl}/post/view/${publishNews.insertedId}`,
         imageLink: image || metaImage || "",
       });
     } catch (error) {

@@ -100,13 +100,16 @@ const committee = (list) =>
     .map((m) => ({ name: s(m?.name, 120), post: s(m?.post, 80), phone: s(m?.phone, 30) }))
     .filter((m) => m.name);
 
+/** শেষ তারিখ দেওয়া থাকলে এবং সেই দিন (ঢাকার সময়) পেরিয়ে গেলে। */
+const isOver = (event) => ISO.test(event.endDate || "") && today() > event.endDate;
 /** এই ব্যবহারকারী ইভেন্টে কী করতে পারেন। সাইটের অ্যাডমিন সব ইভেন্টের ম্যানেজার। */
 const roleIn = (event, user) => {
-  if (!user) return { member: false, manager: false, assistant: false, admin: false };
+  if (!user) return { member: false, manager: false, assistant: false, admin: false, locked: false };
   const e = (user.email || "").toLowerCase();
   const manager = user.role === "admin" || (event.managers || []).some((p) => p.email === e);
   const assistant = !manager && (event.assistants || []).some((p) => p.email === e);
-  return { member: manager || assistant, manager, assistant, admin: user.role === "admin" };
+  const admin = user.role === "admin";
+  return { member: manager || assistant, manager, assistant, admin, locked: (manager || assistant) && !admin && isOver(event) };
 };
 
 const isAdmin = (req) => req.user?.role === "admin";
@@ -137,6 +140,8 @@ const needMember = async (req) => {
   const event = await loadEvent(req);
   const me = roleIn(event, req.user);
   if (!me.member) throw createHttpError(403, "আপনি এই ইভেন্টের টিমে নেই");
+  // শেষ তারিখের পর টিম শুধু পড়তে পারে (যেমন রশিদ); লেখা ও বদল শুধু সুপার অ্যাডমিন
+  if (me.locked && req.method !== "GET") throw createHttpError(409, "অনুষ্ঠানের শেষ তারিখ পেরিয়ে গেছে, তাই আর লেখা বা বদলানো যাবে না। ভুল থাকলে সুপার অ্যাডমিনকে জানান");
   if (event.status === "closed" && !me.manager) throw createHttpError(409, "হিসাব বন্ধ করা হয়েছে");
   return { event, me };
 };

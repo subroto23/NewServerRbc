@@ -21,8 +21,10 @@ const ROOT = path.join(__dirname, "..");
   await db.mongodbConnection();
   const app = require(path.join(ROOT, "src/app"));
   const server = app.listen(0); const base = `http://127.0.0.1:${server.address().port}`;
+  // প্রতি ৫০টি অনুরোধে আলাদা ঠিকানা, যাতে অনুরোধের সীমায় আটকে পরীক্ষা মিনিটের পর মিনিট অপেক্ষা না করে
+  let sent = 0;
   const call = async (method, url, body, token) => {
-    let r = await fetch(base + url, { method, headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    let r = await fetch(base + url, { method, headers: { "content-type": "application/json", "x-forwarded-for": `10.0.0.${1 + Math.floor(sent++ / 50)}`, ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
     // প্রতি মিনিটে লেখার সীমা (৬০টি) পেরোলে সীমা খোলা পর্যন্ত অপেক্ষা করে আবার পাঠানো
     if (r.status === 429) {
       const wait = Number(/reset=(\d+)/.exec(r.headers.get("ratelimit") || "")?.[1] || 60);
@@ -442,6 +444,23 @@ const ROOT = path.join(__dirname, "..");
     await call("PATCH", `${P}/plan-public`, { on: true }, mgr); check("page opens again", await listed());
     await call("PATCH", P, { visibility: "team" }, mgr); r = await call("GET", `${P}/public`, null, mgr); check("team-only event has no public page", r.s === 404 && !(await listed()), r);
     r = await call("GET", `${P}/plan`, null, stranger); check("team-only plan closed to outsiders", r.s === 403, r); }
+
+  // শেষ তারিখের পর: টিম শুধু দেখে, সুপার অ্যাডমিন লেখেন
+  { const dhaka = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka" }).format(new Date(Date.now() + d * 864e5));
+    r = await call("POST", "/api/v1/funds", { title: "শেষ হওয়া অনুষ্ঠান ২০২৭", endDate: dhaka(0), managers: ["mgr@rbc.com"], assistants: ["asst@rbc.com"] }, boss);
+    const L = `/api/v1/funds/${r.data.payload._id}`; const spend = { kind: "expense", amount: 10, category: "চা" };
+    r = await call("POST", `${L}/entries`, spend, mgr); check("last day is still open", r.s === 201, r); const eid = r.data.payload._id;
+    r = await call("POST", `${L}/plan`, { type: "task", title: "গোছানো" }, mgr); const row = r.data.payload._id;
+    r = await call("PATCH", L, { endDate: dhaka(-1) }, boss); check("super admin sets past end date", r.s === 200, r);
+    for (const [m, u, b] of [["POST", "/entries", spend], ["PATCH", `/entries/${eid}`, { amount: 99 }], ["POST", "/review", { ids: [eid], action: "reject", reason: "x" }], ["POST", "/items", { name: "x" }], ["POST", "/pledges", { name: "x" }], ["POST", "/cash-checks", { holder: "mgr", counted: 1 }], ["PATCH", "", { endDate: dhaka(5) }], ["POST", "/plan", { type: "task", title: "x" }], ["PATCH", `/plan/${row}`, { status: "done" }], ["PATCH", "/plan-public", { on: false }]]) {
+      r = await call(m, L + u, b, mgr); check(`locked for manager: ${m} ${u.split("/")[1] || "event"}`, r.s === 409, r); }
+    r = await call("POST", `${L}/entries`, spend, asst); check("locked for assistant", r.s === 409, r);
+    r = await call("GET", L, null, mgr); check("team still reads, told it is locked", r.s === 200 && r.data.payload.me.locked === true && r.data.payload.totals.expense === 10, r.data.payload?.me);
+    r = await call("GET", `${L}/statement?holder=mgr`, null, mgr); check("team still reads statement", r.s === 200, r);
+    r = await call("GET", `${L}/plan`, null, mgr); check("locked plan offers no add", r.s === 200 && !Object.values(r.data.payload.can).some(Boolean), r.data.payload?.can);
+    r = await call("GET", L, null, boss); check("super admin is not locked", r.data.payload.me.locked === false, r.data.payload.me);
+    r = await call("POST", `${L}/entries`, spend, boss); check("super admin can still write", r.s === 201, r);
+    await call("PATCH", L, { endDate: dhaka(1) }, boss); r = await call("POST", `${L}/entries`, spend, mgr); check("later end date unlocks", r.s === 201, r); }
 
   // চিরতরে মুছে ফেলা: কোথাও দেখা যায় না, ফেরানোও যায় না
   r = await call("POST", `${F2}/purge`, {}, mgr); check("only super admin purges", r.s === 403, r);

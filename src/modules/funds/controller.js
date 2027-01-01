@@ -126,11 +126,22 @@ const needAdmin = (req) => {
  * ইভেন্টের ম্যানেজার/সহকারী হলে role যা-ই হোক দেখতে পারেন। "team" ইভেন্ট শুধু টিম দেখে।
  */
 const FUND_ROLES = ["admin", "moderator", "rbc", "villagers"];
+/** "কারা দেখতে পারবেন": টিম (ম্যানেজার/সহকারী/আগের টিম) সব সময় দেখেন; বাকিরা role অনুযায়ী। */
+const VIEW_ROLES = {
+  public: FUND_ROLES, // লগইন করা সদস্যরা হিসাব দেখেন, আর কর্মসূচির খোলা পাতা লগইন ছাড়াও
+  members: FUND_ROLES, // লগইন করা সদস্যরা; খোলা পাতা বন্ধ
+  club: ["admin", "moderator", "rbc"], // শুধু ক্লাবের সদস্য
+  leaders: ["admin", "moderator"], // শুধু অ্যাডমিন ও মডারেটর
+  team: [],
+};
+const VISIBILITY = Object.keys(VIEW_ROLES);
+/** কর্মসূচি/কমিটির খোলা পাতা শুধু "সবাই" হলে (পুরনো ইভেন্টে visibility না থাকলে সবাই) */
+const isOpenPage = (event) => !event.visibility || event.visibility === "public";
 const canView = (event, user) => {
   if (!user) return false;
   const r = roleIn(event, user);
   if (r.member || r.former) return true;
-  return FUND_ROLES.includes(user.role) && event.visibility !== "team";
+  return (VIEW_ROLES[event.visibility || "public"] || []).includes(user.role);
 };
 
 const loadEvent = async (req) => {
@@ -413,7 +424,7 @@ const readEventBody = async (b, partial, event = {}) => {
   if (b.template !== undefined) out.template = /^[a-z0-9-]{1,40}$/.test(String(b.template || "")) ? String(b.template) : "";
   for (const k of ["startDate", "endDate"]) if (b[k] !== undefined) out[k] = ISO.test(b[k]) ? b[k] : "";
   if (b.status !== undefined) out.status = STATUSES.includes(b.status) ? b.status : "active";
-  if (b.visibility !== undefined) out.visibility = ["public", "members", "team"].includes(b.visibility) ? b.visibility : "public";
+  if (b.visibility !== undefined) out.visibility = VISIBILITY.includes(b.visibility) ? b.visibility : "public";
   if (b.openingBalance !== undefined) {
     out.openingBalance = money(b.openingBalance || 0);
     if (Number.isNaN(out.openingBalance)) throw createHttpError(400, "শুরুর জমা সঠিক নয়");
@@ -1868,7 +1879,7 @@ const purge = async (req, res, next) => {
 
 module.exports = {
   // আয়োজন (plan.js) এর জন্য
-  helpers: { needView, needMember, loadEvent, s, money, oid, who, ISO, today, isOver, Events, db },
+  helpers: { isOpenPage, needView, needMember, loadEvent, s, money, oid, who, ISO, today, isOver, Events, db },
   listEvents, overview, listPayload, mapLinked, buildOverview, roleIn, canView, campaignOptions, campaignNames, fundForCampaign, holderCash, pledgeReceipt, pledgePayHolder, createEvent, updateEvent,
   listEntries, createEntry, updateEntry, review,
   createItem, updateItem, removeItem, renameGroup,

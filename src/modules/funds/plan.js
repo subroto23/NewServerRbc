@@ -169,7 +169,7 @@ const setPublic = async (req, res, next) => {
 const publicPage = async (req, res, next) => {
   try {
     const event = await h.loadEvent(req);
-    if (event.deleted || event.hidden || event.visibility === "team") throw createHttpError(404, "এই অনুষ্ঠানের পাতা খোলা নেই");
+    if (event.deleted || event.hidden || !h.isOpenPage(event)) throw createHttpError(404, "এই অনুষ্ঠানের পাতা খোলা নেই");
     const all = await Plan.find({ eventId: event._id, cancelled: { $ne: true }, $or: [{ visibility: "public" }, { visibility: { $exists: false }, public: true }] })
       .project({ type: 1, title: 1, person: 1, people: 1, group: 1, date: 1, from: 1, to: 1, place: 1, status: 1, headcount: 1, qty: 1, unit: 1, purpose: 1, visibility: 1, public: 1 })
       .sort({ date: 1, from: 1 }).limit(1000).toArray();
@@ -188,7 +188,7 @@ const publicPage = async (req, res, next) => {
 const publicList = async (req, res, next) => {
   try {
     const ids = (await Plan.aggregate([{ $match: { visibility: "public", cancelled: { $ne: true } } }, { $group: { _id: "$eventId" } }]).toArray()).map((x) => x._id);
-    const rows = await h.Events.find({ $or: [{ planPublic: true }, { _id: { $in: ids } }, { "committee.0": { $exists: true } }], deleted: { $ne: true }, hidden: { $ne: true }, purged: { $ne: true }, visibility: { $ne: "team" } })
+    const rows = await h.Events.find({ $or: [{ planPublic: true }, { _id: { $in: ids } }, { "committee.0": { $exists: true } }], deleted: { $ne: true }, hidden: { $ne: true }, purged: { $ne: true }, visibility: { $in: ["public", null] } })
       .project({ title: 1, place: 1, startDate: 1, endDate: 1, template: 1 }).sort({ startDate: -1 }).limit(50).toArray();
     res.set("Cache-Control", "public, max-age=60");
     res.send({ success: true, payload: rows });

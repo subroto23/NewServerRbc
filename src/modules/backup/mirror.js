@@ -215,4 +215,7 @@ async function fullNow() {
   return r;
 }
 
-module.exports = { install, context, flush, info, fullNow, schedule };
+/** এখনকার অনুরোধ (থাকলে): কে কাজটি করছেন জানতে। */
+const currentReq = () => als.getStore()?.req || null;
+
+module.exports = { install, context, currentReq, flush, info, fullNow, schedule };

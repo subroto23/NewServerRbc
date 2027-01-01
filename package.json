@@ -5,8 +5,10 @@
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch index.js",
-    "test": "node test/api.smoke.js && node test/funds.smoke.js && node test/sheets.smoke.js",
-    "backup:sheets": "node scripts/backup-sheets.js"
+    "test": "node test/api.smoke.js && node test/funds.smoke.js && node test/sheets.smoke.js && node test/security.smoke.js",
+    "backup:sheets": "node scripts/backup-sheets.js",
+    "backup:full": "node scripts/backup-full.js",
+    "restore:full": "node scripts/restore-full.js"
   },
   "dependencies": {
     "cookie-parser": "^1.4.7",
@@ -20,14 +22,13 @@
     "http-errors": "^2.0.1",
     "jsonwebtoken": "^9.0.3",
     "moment": "^2.31.0",
-    "mongodb": "^6.22.0",
+    "mongodb": "^7.10.1",
     "node-cron": "^4.6.0",
     "nodemailer": "^10.6.2",
-    "nodemailer-smtp-transport": "^2.7.4",
     "pdfkit": "^0.21.0"
   },
   "devDependencies": {
-    "mongodb-memory-server": "^10.4.3"
+    "mongodb-memory-server": "^12.1.0"
   },
   "engines": {
     "node": "22.x"

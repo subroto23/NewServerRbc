@@ -12,8 +12,10 @@
  *     out     তহবিল থেকে অন্যত্র পাঠানো (যেমন ক্লাবের তহবিলে), খরচ হিসেবে ধরা হয় না
  *     credit  দোকান থেকে বাকিতে কেনা: খরচ হিসেবে ধরা হয়, কিন্তু কারো হাত থেকে এখন টাকা যায় না; দোকানের বাকিতে যোগ হয়
  *     settle  দোকানের বাকি শোধ: যাঁর হাত থেকে দিলেন তাঁর হাতের টাকা কমে; নতুন খরচ নয় (খরচ বাকিতে কেনার দিনই ধরা হয়েছে)
+ *     return  কেনা জিনিস দোকানে ফেরত দিয়ে টাকা পাওয়া: খরচ ও কেনা পরিমাণ থেকে বাদ যায়, টাকা যিনি পেলেন তাঁর হাতে আসে
+ *             (advanceId থাকলে টাকা সেই অগ্রিমে ফেরে, তহবিলের কারো হাতে নয়)
  *   সহকারীর এন্ট্রি "অপেক্ষমাণ" থাকে, ম্যানেজার অনুমোদন দিলে হিসাবে আসে। ম্যানেজারের নিজের এন্ট্রি সরাসরি অনুমোদিত।
- * - সবাই (লগইন ছাড়াও, ইভেন্ট "public" হলে) শুধু অনুমোদিত হিসাব দেখেন; টিম সব দেখে।
+ * - টিমের বাইরে যাঁদের দেখার অনুমতি আছে (visibility.js) তাঁরা শুধু অনুমোদিত হিসাব দেখেন; টিম সব দেখে। লগইন ছাড়া টাকার হিসাব দেখা যায় না।
  */
 const createHttpError = require("http-errors");
 const { ObjectId } = require("mongodb");
@@ -33,6 +35,7 @@ const Catalog = db.collection("fundCatalog");
 const Accounts = db.collection("auth");
 const { normalize: normUser } = require("../../lib/username");
 const { RULES: UNIT_RULES, guessUnit } = require("./units");
+const { readLevel, roleCanView } = require("./visibility");
 
 const KINDS = ["income", "expense", "advance", "refund", "out", "handover", "credit", "settle", "return"];
 /** দোকানের নাম মেলানোর চাবি: বাড়তি ফাঁকা ও ছোট-বড় হাতের অক্ষর বাদ */
@@ -97,21 +100,16 @@ const committee = (list) =>
     .map((m) => ({ name: s(m?.name, 120), post: s(m?.post, 80), phone: s(m?.phone, 30) }))
     .filter((m) => m.name);
 
+/** শেষ তারিখ দেওয়া থাকলে এবং সেই দিন (ঢাকার সময়) পেরিয়ে গেলে। */
+const isOver = (event) => ISO.test(event.endDate || "") && today() > event.endDate;
 /** এই ব্যবহারকারী ইভেন্টে কী করতে পারেন। সাইটের অ্যাডমিন সব ইভেন্টের ম্যানেজার। */
-/** ঢাকার আজকের তারিখ (YYYY-MM-DD) */
-const todayDhaka = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka" }).format(new Date());
-/** শেষের তারিখ পেরিয়ে গেছে: সেই দিন পর্যন্ত লেখা যায়, পরদিন থেকে আর নয় */
-const isOver = (event) => Boolean(event?.endDate) && String(event.endDate).slice(0, 10) < todayDhaka();
-
 const roleIn = (event, user) => {
   if (!user) return { member: false, manager: false, assistant: false, admin: false, locked: false };
   const e = (user.email || "").toLowerCase();
-  const admin = user.role === "admin";
-  const manager = admin || (event.managers || []).some((p) => p.email === e);
+  const manager = user.role === "admin" || (event.managers || []).some((p) => p.email === e);
   const assistant = !manager && (event.assistants || []).some((p) => p.email === e);
-  // অনুষ্ঠান শেষ হলে টিম আর কিছু লিখতে বা বদলাতে পারেন না (শুধু সুপার অ্যাডমিন)
-  const former = !manager && !assistant && (event.formerTeam || []).some((p) => p.email === e);
-  return { member: manager || assistant, manager, assistant, admin, former, locked: isOver(event) && !admin };
+  const admin = user.role === "admin";
+  return { member: manager || assistant, manager, assistant, admin, locked: (manager || assistant) && !admin && isOver(event) };
 };
 
 const isAdmin = (req) => req.user?.role === "admin";
@@ -121,28 +119,8 @@ const needAdmin = (req) => {
   if (!req.user) throw createHttpError(401, "লগইন করা প্রয়োজন");
   if (!isAdmin(req)) throw createHttpError(403, "শুধু সুপার অ্যাডমিন এটি করতে পারেন");
 };
-/**
- * তহবিল শুধু লগইন করা ব্যবহারকারীরা দেখেন, তবে "সাধারণ সদস্য" (role: user) নন।
- * ইভেন্টের ম্যানেজার/সহকারী হলে role যা-ই হোক দেখতে পারেন। "team" ইভেন্ট শুধু টিম দেখে।
- */
-const FUND_ROLES = ["admin", "moderator", "rbc", "villagers"];
-/** "কারা দেখতে পারবেন": টিম (ম্যানেজার/সহকারী/আগের টিম) সব সময় দেখেন; বাকিরা role অনুযায়ী। */
-const VIEW_ROLES = {
-  public: FUND_ROLES, // লগইন করা সদস্যরা হিসাব দেখেন, আর কর্মসূচির খোলা পাতা লগইন ছাড়াও
-  members: FUND_ROLES, // লগইন করা সদস্যরা; খোলা পাতা বন্ধ
-  club: ["admin", "moderator", "rbc"], // শুধু ক্লাবের সদস্য
-  leaders: ["admin", "moderator"], // শুধু অ্যাডমিন ও মডারেটর
-  team: [],
-};
-const VISIBILITY = Object.keys(VIEW_ROLES);
-/** কর্মসূচি/কমিটির খোলা পাতা শুধু "সবাই" হলে (পুরনো ইভেন্টে visibility না থাকলে সবাই) */
-const isOpenPage = (event) => !event.visibility || event.visibility === "public";
-const canView = (event, user) => {
-  if (!user) return false;
-  const r = roleIn(event, user);
-  if (r.member || r.former) return true;
-  return (VIEW_ROLES[event.visibility || "public"] || []).includes(user.role);
-};
+/** টাকার হিসাব কে দেখবেন: টিম সব সময়, বাকিরা "কারা দেখবেন" স্তর অনুযায়ী (visibility.js)। লগইন ছাড়া কেউ নয়। */
+const canView = (event, user) => Boolean(user) && (roleIn(event, user).member || roleCanView(event, user.role));
 
 const loadEvent = async (req) => {
   const id = oid(req.params.id);
@@ -162,8 +140,8 @@ const needMember = async (req) => {
   const event = await loadEvent(req);
   const me = roleIn(event, req.user);
   if (!me.member) throw createHttpError(403, "আপনি এই ইভেন্টের টিমে নেই");
-  if (event.deleted && !me.admin) throw createHttpError(404, "ইভেন্টটি পাওয়া যায়নি");
-  if (me.locked) throw createHttpError(409, "অনুষ্ঠানের শেষ তারিখ পেরিয়ে গেছে, এখন আর কিছু লেখা বা বদলানো যায় না। দরকার হলে সুপার অ্যাডমিনকে বলুন।");
+  // শেষ তারিখের পর টিম শুধু পড়তে পারে (যেমন রশিদ); লেখা ও বদল শুধু সুপার অ্যাডমিন
+  if (me.locked && req.method !== "GET") throw createHttpError(409, "অনুষ্ঠানের শেষ তারিখ পেরিয়ে গেছে, তাই আর লেখা বা বদলানো যাবে না। ভুল থাকলে সুপার অ্যাডমিনকে জানান");
   if (event.status === "closed" && !me.manager) throw createHttpError(409, "হিসাব বন্ধ করা হয়েছে");
   return { event, me };
 };
@@ -180,6 +158,8 @@ const LABELS = {
   kind: "ধরন", amount: "পরিমাণ", date: "তারিখ", party: "নাম/পক্ষ", note: "নোট", method: "মাধ্যম", receipt: "রশিদ", source: "আয়ের উৎস",
   sourceLabel: "উৎসের নাম", via: "কার মাধ্যমে আনা", holder: "টাকা কার হাতে", toHolder: "যাঁর হাতে দেওয়া হলো", qtyNum: "পরিমাণ", qtyUnit: "একক", openingHolder: "শুরুর টাকা কার কাছে", campaignId: "প্রণামীর তালিকা", itemId: "খাত", category: "খাত", pledgeId: "ধার্য চাঁদা", advanceId: "অগ্রিম", qty: "পরিমাণ (জিনিস)",
   name: "নাম", group: "দল", unit: "একক", unitPrice: "একক দাম", budget: "বাজেট", done: "সম্পন্ন", phone: "ফোন", rejectReason: "বাতিলের কারণ",
+  // আয়োজন (plan.js)
+  person: "নাম", people: "যাঁরা", from: "শুরু", to: "শেষ", headcount: "কতজন", returnedQty: "ফেরত দেওয়া", purpose: "উদ্দেশ্য", cancelled: "বাতিল", planPublic: "কর্মসূচির খোলা পাতা",
 };
 const show = (v) => {
   if (v === null || v === undefined || v === "") return "";
@@ -203,8 +183,6 @@ const safeHistory = (h, me) => (Array.isArray(h) ? h : []).map((x) => (me.member
 const computeTotals = (event, entries, items, pledges) => {
   const t = { opening: Number(event.openingBalance) || 0, income: 0, expense: 0, advanceGiven: 0, refund: 0, out: 0, cashOut: 0, credit: 0, settled: 0, returned: 0 };
   const bySource = {};
-  // কোন উৎসে কে কত দিলেন (প্রণামী, অনুদান, স্পন্সর…): একই নাম একই উৎসে একবার, টাকা যোগ হয়
-  const incomeBy = {};
   const byCategory = {};
   const shops = {};
   const shop = (name) => {
@@ -212,6 +190,12 @@ const computeTotals = (event, entries, items, pledges) => {
     return (shops[k] ||= { name: String(name || "").replace(/\s+/g, " ").trim() || "নাম নেই", credit: 0, paid: 0, count: 0, last: "", by: [] });
   };
   const byItem = {};
+  const itemSum = (key) => (byItem[key] ||= { spent: 0, count: 0, qty: {}, returns: 0, returnedTk: 0, returned: {} });
+  const addQty = (sum, e) => {
+    if (!e.qtyNum) return;
+    const [fam, mul] = UNITS[e.qtyUnit] || [e.qtyUnit || "একক", 1];
+    sum[fam] = (sum[fam] || 0) + e.qtyNum * mul;
+  };
   const byPledge = {};
   const adv = {};
   const daily = {};
@@ -229,14 +213,11 @@ const computeTotals = (event, entries, items, pledges) => {
       hand(e.toHolder).taken += a;
       continue;
     }
-    if (e.kind === "income" || e.kind === "refund") {
+    if (e.kind === "income" || e.kind === "refund" || (e.kind === "return" && !e.advanceId)) {
       hand(e.holder).in += a;
       hand(e.holder).received += a;
-    } else if (e.kind === "return") {
-      // জিনিস ফেরত দিয়ে টাকা ফেরত: যিনি পেলেন তাঁর হাতে আসে (অগ্রিমের কেনা হলে অগ্রিমে ফেরে)
-      if (!e.advanceId) { hand(e.holder).in += a; hand(e.holder).spent -= a; }
-    } else if (e.kind === "credit") {
-      // বাকিতে কেনা: এখন কারো হাত থেকে টাকা যায়নি
+    } else if (e.kind === "credit" || e.kind === "return") {
+      // বাকিতে কেনা, বা অগ্রিমের কেনা জিনিস ফেরত: তহবিলের কারো হাতের টাকা বদলায়নি
     } else if (!(e.kind === "expense" && e.advanceId)) {
       hand(e.holder).out += a;
       hand(e.holder).spent += a;
@@ -247,15 +228,6 @@ const computeTotals = (event, entries, items, pledges) => {
       d.income += a;
       const key = e.source || "other";
       bySource[key] = (bySource[key] || 0) + a;
-      const src = (incomeBy[key] ||= { key, label: SOURCES[key] || key, amount: 0, count: 0, people: {} });
-      const who = String(e.party || e.sourceLabel || "").replace(/\s+/g, " ").trim() || "নাম লেখা নেই";
-      const person = (src.people[who.toLowerCase()] ||= { name: who, amount: 0, count: 0, note: "", last: "" });
-      src.amount += a;
-      src.count += 1;
-      person.amount += a;
-      person.count += 1;
-      if (e.party && e.sourceLabel && !person.note) person.note = String(e.sourceLabel).slice(0, 80);
-      if (String(e.date || "") > person.last) person.last = String(e.date || "");
       if (e.pledgeId) byPledge[e.pledgeId] = (byPledge[e.pledgeId] || 0) + a;
     } else if (e.kind === "expense" || e.kind === "credit") {
       t.expense += a;
@@ -272,35 +244,26 @@ const computeTotals = (event, entries, items, pledges) => {
         if (via && !sh.by.includes(via)) sh.by.push(via);
       }
       const key = e.itemId ? String(e.itemId) : "none";
-      const bi = (byItem[key] ||= { spent: 0, count: 0, qty: {}, buy: {}, ret: {}, returns: 0, back: 0 });
+      const bi = itemSum(key);
       bi.spent += a;
       bi.count += 1;
-      if (e.qtyNum) {
-        const [fam, mul] = UNITS[e.qtyUnit] || [e.qtyUnit || "একক", 1];
-        bi.qty[fam] = (bi.qty[fam] || 0) + e.qtyNum * mul;
-        bi.buy[fam] = (bi.buy[fam] || 0) + e.qtyNum * mul;
-      }
+      addQty(bi.qty, e);
       if (e.kind === "credit") {
         // নগদ যায় শোধের দিন
       } else if (e.advanceId) (adv[e.advanceId] ||= { spent: 0, refund: 0 }).spent += a;
       else t.cashOut += a;
     } else if (e.kind === "return") {
-      // ফেরত দেওয়া জিনিস: খরচ ও কেনা পরিমাণ থেকে বাদ, টাকা হাতে (বা অগ্রিমে) ফেরে
+      // জিনিস ফেরত: খরচ কমে; টাকা ফেরে হাতে, অথবা যে অগ্রিম থেকে কেনা হয়েছিল তাতে
       t.expense -= a;
-      d.expense -= a;
       t.returned += a;
+      d.expense -= a;
       const cat = e.category || "অন্যান্য";
       byCategory[cat] = (byCategory[cat] || 0) - a;
-      const key = e.itemId ? String(e.itemId) : "none";
-      const bi = (byItem[key] ||= { spent: 0, count: 0, qty: {}, buy: {}, ret: {}, returns: 0, back: 0 });
+      const bi = itemSum(e.itemId ? String(e.itemId) : "none");
       bi.spent -= a;
       bi.returns += 1;
-      bi.back += a;
-      if (e.qtyNum) {
-        const [fam, mul] = UNITS[e.qtyUnit] || [e.qtyUnit || "একক", 1];
-        bi.qty[fam] = (bi.qty[fam] || 0) - e.qtyNum * mul;
-        bi.ret[fam] = (bi.ret[fam] || 0) + e.qtyNum * mul;
-      }
+      bi.returnedTk += a;
+      addQty(bi.returned, e);
       if (e.advanceId) (adv[e.advanceId] ||= { spent: 0, refund: 0 }).spent -= a;
       else t.cashOut -= a;
     } else if (e.kind === "advance") {
@@ -335,10 +298,12 @@ const computeTotals = (event, entries, items, pledges) => {
   t.advanceOwed = advances.reduce((x, a) => x + Math.max(0, -a.left), 0);
 
   const itemRows = items.map((i) => {
-    const u = byItem[String(i._id)] || { spent: 0, count: 0, qty: {}, buy: {}, ret: {}, returns: 0, back: 0 };
+    const u = byItem[String(i._id)] || { spent: 0, count: 0, qty: {}, returns: 0, returnedTk: 0, returned: {} };
+    // bought = হাতে থাকা নিট পরিমাণ, boughtGross = মোট কেনা
+    const net = { ...u.qty };
+    for (const [fam, v] of Object.entries(u.returned)) net[fam] = (net[fam] || 0) - v;
     const budget = Number(i.budget) || 0;
-    // bought = কেনা − ফেরত (নিট); boughtGross = মোট কেনা; returned = ফেরত পরিমাণ
-    return { ...i, spent: u.spent, payments: u.count, bought: u.qty, boughtGross: u.buy, returned: u.ret, returns: u.returns, returnedTk: u.back, left: budget - u.spent, over: budget > 0 && u.spent > budget };
+    return { ...i, spent: u.spent, payments: u.count, bought: net, boughtGross: u.qty, returned: u.returned, returns: u.returns, returnedTk: u.returnedTk, left: budget - u.spent, over: budget > 0 && u.spent > budget };
   });
   t.budget = itemRows.reduce((x, i) => x + (Number(i.budget) || 0), 0);
   t.unbudgeted = byItem.none?.spent || 0;
@@ -370,7 +335,6 @@ const computeTotals = (event, entries, items, pledges) => {
   return {
     totals: t,
     bySource: Object.entries(bySource).map(([key, amount]) => ({ key, label: SOURCES[key] || key, amount })).sort((a, b) => b.amount - a.amount),
-    incomeBy: Object.values(incomeBy).map((x) => ({ ...x, people: Object.values(x.people).sort((a, b) => b.amount - a.amount) })).sort((a, b) => b.amount - a.amount),
     items: itemRows,
     pledges: pledgeRows,
     advances,
@@ -403,7 +367,6 @@ const publicEvent = (event, me) => ({
   title: event.title,
   description: event.description,
   place: event.place,
-  template: event.template || "",
   startDate: event.startDate,
   endDate: event.endDate,
   status: event.status,
@@ -416,7 +379,6 @@ const publicEvent = (event, me) => ({
   // ইমেইল কাউকে দেখানো হয় না; টিমের সদস্যরা ইউজারনেম দেখেন
   managers: (event.managers || []).map((p) => teamView(p, me)),
   assistants: (event.assistants || []).map((p) => teamView(p, me)),
-  formerTeam: (event.formerTeam || []).map((p) => ({ ...teamView(p, me), role: p.role, removedAt: p.removedAt })),
   updatedAt: event.updatedAt,
   ...(event.hidden ? { hidden: true } : {}),
   ...(event.deleted ? { deleted: true } : {}),
@@ -432,11 +394,9 @@ const readEventBody = async (b, partial, event = {}) => {
   }
   if (b.description !== undefined) out.description = s(b.description, 2000);
   if (b.place !== undefined) out.place = s(b.place, 200);
-  // ইভেন্টের টেমপ্লেট (দুর্গাপূজা, ক্রীড়া প্রতিযোগিতা, বিবাহ…): ফর্দের সাজেশন আর পাতার শব্দ এটি দেখে
-  if (b.template !== undefined) out.template = /^[a-z0-9-]{1,40}$/.test(String(b.template || "")) ? String(b.template) : "";
   for (const k of ["startDate", "endDate"]) if (b[k] !== undefined) out[k] = ISO.test(b[k]) ? b[k] : "";
   if (b.status !== undefined) out.status = STATUSES.includes(b.status) ? b.status : "active";
-  if (b.visibility !== undefined) out.visibility = VISIBILITY.includes(b.visibility) ? b.visibility : "public";
+  if (b.visibility !== undefined) out.visibility = readLevel(b.visibility);
   if (b.openingBalance !== undefined) {
     out.openingBalance = money(b.openingBalance || 0);
     if (Number.isNaN(out.openingBalance)) throw createHttpError(400, "শুরুর জমা সঠিক নয়");
@@ -508,7 +468,6 @@ const updateEvent = async (req, res, next) => {
     if (body.managers && !body.managers.length) throw createHttpError(400, "অন্তত একজন ম্যানেজার রাখুন");
     const managers = body.managers || event.managers || [];
     if (body.assistants || body.managers) body.assistants = (body.assistants || event.assistants || []).filter((a) => !managers.some((m) => m.email === a.email));
-    const former = body.assistants || body.managers ? await teamGuard(req, event, managers, body.assistants || event.assistants || []) : null;
     req.audit = { before: event, note: "ইভেন্ট তহবিলের তথ্য বদল" };
     const changes = diff(event, body);
     if (!changes.length) return res.send({ success: true, payload: event });
@@ -521,7 +480,7 @@ const updateEvent = async (req, res, next) => {
       ch.from = await name(ch.from);
       ch.to = await name(ch.to);
     }
-    await Events.updateOne({ _id: event._id }, { $set: { ...body, ...(former ? { formerTeam: former } : {}), updatedAt: new Date(), updatedBy: who(req) }, $push: { history: trace(req, "update", changes) } });
+    await Events.updateOne({ _id: event._id }, { $set: { ...body, updatedAt: new Date(), updatedBy: who(req) }, $push: { history: trace(req, "update", changes) } });
     res.send({ success: true, payload: { ...event, ...body } });
   } catch (e) {
     next(e);
@@ -607,7 +566,6 @@ const mapLinked = (event, campaign, people, pays) => {
       holder: x.holder || x.createdBy?.name || x.createdBy?.email || "",
       status: "approved",
       linked: true,
-      ...(Number(x.given) > 0 ? { given: Number(x.given), change: Number(x.change) || 0 } : {}),
       createdBy: { name: x.createdBy?.name || "" },
       createdAt: x.createdAt ? new Date(x.createdAt) : new Date(0),
       history: [],
@@ -619,39 +577,6 @@ const mapLinked = (event, campaign, people, pays) => {
 const fundForCampaign = (campaignId) => Events.findOne({ campaignId, deleted: { $ne: true }, purged: { $ne: true } });
 
 /** তহবিলে এখন কার হাতে কত টাকা (অনুমোদিত সব লেনদেন ও প্রণামীর জমা মিলিয়ে)। */
-/**
- * টিম থেকে কাউকে বাদ দেওয়ার আগে পাহারা: যাঁর হাতে তহবিলের টাকা আছে বা যাঁর লেখা অনুমোদনের অপেক্ষায়,
- * তাঁকে বাদ দেওয়া যায় না — আগে টাকা হস্তান্তর ও অনুমোদন শেষ করতে হয়। বাদ গেলে তিনি "আগের টিম"-এ থাকেন:
- * তাঁর সব লেখা, হাতের হিসাব ও বিবরণী আগের মতোই থাকে, তিনি নিজে শুধু দেখতে পারেন।
- */
-const teamGuard = async (req, event, managers, assistants) => {
-  const after = new Set([...managers, ...assistants].map((p) => p.email));
-  const before = [...(event.managers || []).map((p) => ({ ...p, role: "manager" })), ...(event.assistants || []).map((p) => ({ ...p, role: "assistant" }))];
-  const gone = before.filter((p) => p.email && !after.has(p.email));
-  if (!gone.length) return null;
-  const [entries, items, pledges, linked] = await Promise.all([
-    Entries.find({ eventId: event._id, status: "approved", ...LIVE }).toArray(),
-    Items.find({ eventId: event._id, removed: { $ne: true } }).toArray(),
-    Pledges.find({ eventId: event._id, ...LIVE }).toArray(),
-    linkedPronami(event),
-  ]);
-  const calc = computeTotals(event, entries.concat(linked.entries), items, pledges.concat(linked.pledges));
-  const problems = [];
-  for (const p of gone) {
-    const names = [p.name, p.username && `@${p.username}`, p.email, p.email.split("@")[0]].filter(Boolean);
-    const cash = calc.holders.filter((h) => names.includes(h.name)).reduce((a, h) => a + h.balance, 0);
-    const pending = await Entries.countDocuments({ eventId: event._id, status: "pending", "createdBy.email": p.email, ...LIVE });
-    const label = p.name || (p.username ? `@${p.username}` : p.email.split("@")[0]);
-    if (cash) problems.push(`${label}-এর হাতে এখনো ${cash} টাকার হিসাব আছে — আগে "হস্তান্তর" দিয়ে অন্য কারও হাতে দিন`);
-    if (pending) problems.push(`${label}-এর ${pending}টি লেখা অনুমোদনের অপেক্ষায় — আগে অনুমোদন বা বাতিল করুন`);
-  }
-  if (problems.length) throw createHttpError(409, `টিম থেকে বাদ দেওয়া যাবে না: ${problems.join("; ")}`);
-  const at = new Date();
-  const by = who(req);
-  const keep = (event.formerTeam || []).filter((f) => !after.has(f.email) && !gone.some((g) => g.email === f.email));
-  return [...keep, ...gone.map((p) => ({ email: p.email, name: p.name || "", username: p.username || "", role: p.role, removedAt: at, removedBy: by }))];
-};
-
 const holderCash = async (event, name) => {
   const [entries, items, pledges, linked] = await Promise.all([
     Entries.find({ eventId: event._id, status: "approved", ...LIVE }).toArray(),
@@ -670,8 +595,10 @@ const campaignOptions = async (req, res, next) => {
   try {
     const list = await Campaigns.find({}, { projection: { name: 1, year: 1, status: 1 } }).sort({ year: -1, createdAt: -1 }).limit(100).toArray();
     // কোন তালিকা কোনো তহবিলে যুক্ত আছে: যুক্ত করা যায় শুধু খালি জায়গায়
-    const used = await Events.find({ campaignId: { $in: list.map((c) => c._id) }, purged: { $ne: true }, deleted: { $ne: true } }, { projection: { campaignId: 1, title: 1 } }).toArray();
-    const takenBy = new Map(used.map((e) => [String(e.campaignId), { _id: e._id, title: e.title }]));
+    const used = await Events.find({ campaignId: { $in: list.map((c) => c._id) }, purged: { $ne: true }, deleted: { $ne: true } }, { projection: { campaignId: 1, title: 1, visibility: 1, hidden: 1, managers: 1, assistants: 1 } }).toArray();
+    // যে তহবিল দেখার অনুমতি নেই তার নাম ও আইডি যায় না, শুধু জানা যায় তালিকাটি খালি নেই
+    const shown = (e) => canView(e, req.user) && (!e.hidden || isAdmin(req));
+    const takenBy = new Map(used.map((e) => [String(e.campaignId), shown(e) ? { _id: e._id, title: e.title } : { _id: null, title: "অন্য একটি তহবিল" }]));
     res.send({ success: true, payload: list.map((c) => ({ _id: c._id, title: `${c.name} ${bnYear(c.year)}`, year: c.year, status: c.status, fund: takenBy.get(String(c._id)) || null })) });
   } catch (e) {
     next(e);
@@ -737,15 +664,14 @@ const buildOverview = (event, me, entries, items, pledges, linked, pending) => {
 /** বিবরণীর এক লাইনের নাম (ছবি/PDF-এ যেমন দেখাবে)। */
 const lineTitle = (e, name) => {
   switch (e.kind) {
-    // আয়: কে দিলেন · কোন ধরনের (প্রণামী/অনুদান/চাঁদা…), যাতে বিবরণীতে বোঝা যায়
-    case "income": return [e.party || e.sourceLabel, SOURCES[e.source] || "আয়"].filter(Boolean).join(" · ");
+    case "income": return e.party || e.sourceLabel || SOURCES[e.source] || "আয়";
     case "refund": return `${e.party || ""} অগ্রিম ফেরত`.trim();
     case "expense": return [e.category || "খরচ", e.party].filter(Boolean).join(" · ");
     case "advance": return `${e.party}-কে অগ্রিম`;
     case "out": return `${e.party}-এ পাঠানো`;
     case "credit": return `বাকিতে আনা: ${[e.category, e.party].filter(Boolean).join(" · ")}`;
     case "settle": return `${e.party}-এর বাকি শোধ`;
-    case "return": return `ফেরত: ${[e.category, e.party].filter(Boolean).join(" · ")}`;
+    case "return": return `জিনিস ফেরত: ${[e.category, e.party].filter(Boolean).join(" · ")}`;
     case "handover": return e.holder === name ? `${e.toHolder}-কে দিলেন` : `${e.holder}-এর কাছ থেকে পেলেন`;
     default: return e.kind;
   }
@@ -777,9 +703,9 @@ const buildStatement = (event, entries, rawName) => {
     }
     if (holder !== name) continue;
     if (e.kind === "income" || e.kind === "refund") { sum.received += a; add({ ...base, in: a, out: 0 }); }
-    else if (e.kind === "return") { if (e.advanceId) add({ ...base, in: 0, out: 0, info: "অগ্রিমে ফেরত", amount: a }); else { sum.spent -= a; add({ ...base, in: a, out: 0 }); } }
     else if (e.kind === "credit") { sum.credit += a; add({ ...base, in: 0, out: 0, info: `বাকি ${a}`, amount: a }); }
-    else if (e.kind === "expense" && e.advanceId) add({ ...base, in: 0, out: 0, info: "অগ্রিমের টাকা থেকে", amount: a });
+    else if (e.kind === "return" && !e.advanceId) { sum.received += a; add({ ...base, in: a, out: 0 }); }
+    else if ((e.kind === "expense" || e.kind === "return") && e.advanceId) add({ ...base, in: 0, out: 0, info: e.kind === "return" ? "অগ্রিমে ফেরত" : "অগ্রিমের টাকা থেকে", amount: a });
     else { sum.spent += a; add({ ...base, in: 0, out: a }); }
   }
   const checks = (Array.isArray(event.cashChecks) ? event.cashChecks : []).filter((c) => c.holder === name).slice(-20).reverse();
@@ -795,7 +721,7 @@ const buildStatement = (event, entries, rawName) => {
 /** বিবরণী কে দেখবেন: ম্যানেজার সবারটা, সহকারী শুধু নিজেরটা। */
 const statementAccess = (me, user, name) => {
   if (!user) throw createHttpError(401, "লগইন করা প্রয়োজন");
-  if (!me.member && !me.former) throw createHttpError(403, "শুধু এই তহবিলের টিম হিসাবের বিবরণী দেখতে পারেন");
+  if (!me.member) throw createHttpError(403, "শুধু এই তহবিলের টিম হিসাবের বিবরণী দেখতে পারেন");
   if (!s(name, 120)) throw createHttpError(400, "কার বিবরণী, নাম দিন");
   if (!me.manager && s(name, 120) !== (user.name || user.email || "")) throw createHttpError(403, "সহকারী শুধু নিজের হাতের টাকার বিবরণী দেখতে পারেন");
 };
@@ -906,7 +832,7 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
     if (!e.party) throw createHttpError(400, kind === "credit" ? "কোন দোকান থেকে বাকিতে আনা হলো, দোকানের নাম লিখুন" : "কোন দোকানের বাকি শোধ হলো, দোকান বাছুন");
   }
   if (kind === "credit") e.via = s(b.via, 120);
-  if (kind === "expense" || kind === "advance" || kind === "credit" || kind === "return") {
+  if (["expense", "advance", "credit", "return"].includes(kind)) {
     if (b.itemId) {
       e.itemId = oid(b.itemId);
       const it = e.itemId && (await Items.findOne({ _id: e.itemId, eventId: event._id, removed: { $ne: true } }));
@@ -921,17 +847,17 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
       }
     }
   }
+  if (kind === "return" && !e.itemId && !e.category) throw createHttpError(400, "কোন জিনিস ফেরত দিলেন, খাত বাছুন বা লিখুন");
   // কে খরচ করলেন / কার হাতে টাকা: লগইন করা মানুষের নাম নিজে থেকে বসে; শুধু ম্যানেজার অন্যের নাম লিখতে পারেন
   if (!me.manager && req) e.holder = who(req).name;
   if (!e.holder && req) e.holder = who(req).name;
-  if ((kind === "expense" || kind === "refund" || kind === "return") && b.advanceId) {
+  if (["expense", "refund", "return"].includes(kind) && b.advanceId) {
     e.advanceId = oid(b.advanceId);
     const a = e.advanceId && (await Entries.findOne({ _id: e.advanceId, eventId: event._id, kind: "advance", status: { $ne: "rejected" }, ...LIVE }));
     if (!a) throw createHttpError(400, "অগ্রিমটি পাওয়া যায়নি");
     if (kind === "refund" && !e.party) e.party = a.party;
   }
   if (kind === "refund" && !e.advanceId) throw createHttpError(400, "কোন অগ্রিমের ফেরত, তা বাছুন");
-  if (kind === "return" && !e.itemId && !e.category) throw createHttpError(400, "কোন জিনিস ফেরত দিলেন, খাত বাছুন");
   if (kind === "settle") {
     // যত বাকি, তার বেশি শোধ নয় (অপেক্ষমাণ শোধও ধরা হয়, যাতে একই বাকি দুবার শোধ না হয়)
     const key = shopKey(e.party);
@@ -1092,22 +1018,6 @@ const review = async (req, res, next) => {
 // ---------- ফর্দ / খাত ----------
 const GENERAL = "সাধারণ";
 const sameName = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
-/** তৈরি ফর্দে একই জিনিস চেনার চাবি: বন্ধনীর অংশ, বানানভেদ (চাউল/চাল, ডাউল/ডাল) ও যতিচিহ্ন বাদ।
- *  "আতপ চাল (ভোগ)" আর "আতপ চাল" একই জিনিস। ফ্রন্টেন্ডেও একই নিয়ম (src/lib/readyLists.js → nameKey)। */
-const nameKey = (n) => {
-  const raw = String(n || "").toLowerCase().trim();
-  const k = raw.replace(/\([^)]*\)/g, " ").replace(/চাউল/g, "চাল").replace(/ডাউল/g, "ডাল").replace(/[\s\-–,.।/]+/g, " ").trim();
-  return k || raw;
-};
-// একই জিনিসের অন্য নাম (catalogOne.js → alias): নতুন যোগের সময়ও "আগে থেকেই আছে" ধরা পড়ে
-const CATALOG_ALIAS = Object.fromEntries(Object.entries(require("./catalogOne").alias || {}).map(([a, b]) => [nameKey(a), nameKey(b)]));
-// চাবি → ঠিক নাম (যেমন "বাতাসা"), এক করার সময় অন্য নামে থাকা জিনিসের নাম বদলাতে
-const CATALOG_NAME = Object.fromEntries(Object.values(require("./catalogOne").alias || {}).map((b) => [nameKey(b), b]));
-const catKey = (n) => {
-  let k = nameKey(n);
-  for (let i = 0; i < 4 && CATALOG_ALIAS[k]; i += 1) k = CATALOG_ALIAS[k];
-  return k;
-};
 const readItem = (b) => {
   const name = s(b.name, 120);
   if (!name) throw createHttpError(400, "খাতের নাম দিন");
@@ -1115,7 +1025,7 @@ const readItem = (b) => {
   const unitPrice = b.unitPrice === "" || b.unitPrice === undefined || b.unitPrice === null ? null : money(b.unitPrice);
   let budget = b.budget === "" || b.budget === undefined || b.budget === null ? null : money(b.budget);
   if ([qty, unitPrice, budget].some((v) => Number.isNaN(v))) throw createHttpError(400, "সংখ্যা সঠিক নয়");
-  // বাজেট নিজে থেকে বসে না (ডিফল্ট ০); ম্যানেজার চাইলে নিজে লিখবেন
+  if (budget === null && qty !== null && unitPrice !== null) budget = Math.round(qty * unitPrice * 100) / 100;
   return {
     name,
     group: s(b.group, 80) || GENERAL,
@@ -1155,7 +1065,7 @@ const createItem = async (req, res, next) => {
     // নতুন নাম নিজে থেকে সাজেশনে যোগ হয় (পরের বার টাইপ করতে হবে না); আলাদা করে তালিকা সামলাতে হয় না
     if (docs.length && req.body?.saveToCatalog !== false) {
       await ensureSeed();
-      await addToCatalog(req, docs.map((d) => ({ group: d.group, name: d.name, unit: d.unit, qty: d.qty, price: d.qty && d.unitPrice ? d.unitPrice * d.qty : d.budget })), { quiet: true });
+      await addToCatalog(req, docs.map((d) => ({ list: s(req.body.list, 80) || DEFAULT_LIST, group: d.group, name: d.name, unit: d.unit, qty: d.qty, price: d.qty && d.unitPrice ? d.unitPrice * d.qty : d.budget })), { quiet: true });
     }
     res.status(201).send({ success: true, payload: docs, skipped });
   } catch (e) {
@@ -1228,130 +1138,15 @@ const ensureSeed = async () => {
     const now = new Date();
     await Catalog.insertMany(seed.rows.map(([group, name, qty, unit, price], order) => ({ list: seed.list, group, name, qty, unit: unit || guessUnit(name), price, order, createdBy: { name: "শুরুর সাজেশন", email: "" }, createdAt: now })));
   }
-  await topUpCatalog();
   seeded = true;
-};
-/** তৈরি ফর্দে নতুন জিনিস ও বানান ঠিক করা, একবারই (শুধু যোগ ও নির্দিষ্ট নামের বানান; আর কিছু বদলায় না)। */
-const Meta = db.collection("fundMeta");
-const MIGRATIONS = [require("./catalogMore"), require("./catalogMore2")];
-const topUpCatalog = async () => {
-  for (const more of MIGRATIONS) await runCatalogMigration(more);
-  await mergeCatalog(require("./catalogOne"));
-};
-/**
- * সব তালিকা এক ফর্দে, প্রতিটি জিনিস একবার (catalogOne.js দেখুন)। একবারই চলে।
- * একই চাবির কয়েকটি থাকলে: বন্ধনী ছাড়া নামেরটি থাকে (না থাকলে পুরনো দুর্গাপূজা তালিকার আগেরটি, বন্ধনী বাদ দিয়ে), বাকিগুলো সরে।
- */
-const mergeCatalog = async (more) => {
-  if (await Meta.findOne({ _id: more.version })) return;
-  const by = { name: "তৈরি ফর্দ এক করা", email: "" };
-  const now = new Date();
-  for (const [from, to] of Object.entries(more.groupRename || {})) {
-    await Catalog.updateMany({ group: from }, { $set: { group: to } });
-  }
-  const all = await Catalog.find({}, { projection: { list: 1, name: 1, group: 1, order: 1 } }).toArray();
-  all.sort((a, b) => (a.list === more.fromList || a.list === DEFAULT_LIST ? 0 : 1) - (b.list === more.fromList || b.list === DEFAULT_LIST ? 0 : 1) || (Number(a.order) || 0) - (Number(b.order) || 0));
-  const keyOf = catKey;
-  const groups = new Map();
-  all.forEach((x) => {
-    const k = keyOf(x.name);
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(x);
-  });
-  const gone = [];
-  const renames = [];
-  for (const [k, list] of groups) {
-    if (list.length < 2) {
-      // একাই আছে, কিন্তু অন্য নামে (যেমন শুধু "হরির লুটের বাতাসা"): ঠিক নামে
-      const x = list[0];
-      if (CATALOG_NAME[k] && x.name !== CATALOG_NAME[k]) renames.push({ _id: x._id, from: x.name, to: CATALOG_NAME[k] });
-      continue;
-    }
-    const plain = (x) => !/[()]/.test(x.name);
-    const keep = list.find((x) => nameKey(x.name) === k && plain(x)) || list.find((x) => nameKey(x.name) === k) || list.find(plain) || list[0];
-    list.forEach((x) => x !== keep && gone.push(x._id));
-    const clean = nameKey(keep.name) !== k && CATALOG_NAME[k] ? CATALOG_NAME[k] : keep.name.replace(/\s*\([^)]*\)\s*/g, " ").replace(/\s+/g, " ").trim();
-    if (clean && clean !== keep.name) renames.push({ _id: keep._id, from: keep.name, to: clean });
-  }
-  if (gone.length) await Catalog.deleteMany({ _id: { $in: gone } });
-  for (const r of renames) {
-    await Catalog.updateOne({ _id: r._id }, { $set: { name: r.to }, $push: { history: { at: now, by, action: "update", changes: [{ field: "name", label: "নাম", from: r.from, to: r.to }] } } });
-  }
-  await Catalog.updateMany({ list: { $ne: DEFAULT_LIST } }, { $set: { list: DEFAULT_LIST } });
-  let order = all.reduce((m, x) => Math.max(m, Number(x.order) || 0), 0);
-  const docs = [];
-  (more.groups || []).forEach(([group, names]) => {
-    names.split("|").forEach((name) => {
-      const k = keyOf(name);
-      if (!name || groups.has(k)) return;
-      groups.set(k, []);
-      docs.push({ list: DEFAULT_LIST, group, name: CATALOG_NAME[k] || name, qty: null, unit: guessUnit(name), price: null, order: ++order, createdBy: by, createdAt: now });
-    });
-  });
-  // নির্দিষ্ট জিনিস নির্দিষ্ট দলে (যেমন সব সবজি "সবজি বাজার"-এ); না থাকলে সেই দলে নতুন
-  const moveTo = new Map();
-  Object.entries(more.move || {}).forEach(([group, names]) => names.split("|").forEach((name) => name && moveTo.set(keyOf(name), { group, name })));
-  for (const [k, m] of moveTo) {
-    if (groups.has(k)) continue;
-    groups.set(k, []);
-    docs.push({ list: DEFAULT_LIST, group: m.group, name: m.name, qty: null, unit: guessUnit(m.name), price: null, order: ++order, createdBy: by, createdAt: now });
-  }
-  if (docs.length) await Catalog.insertMany(docs);
-  const ops = [];
-  if (moveTo.size) {
-    const now2 = await Catalog.find({}, { projection: { name: 1, group: 1 } }).toArray();
-    now2.forEach((x) => {
-      const m = moveTo.get(keyOf(x.name));
-      if (m && m.group !== x.group) ops.push({ updateOne: { filter: { _id: x._id }, update: { $set: { group: m.group } } } });
-    });
-    if (ops.length) await Catalog.bulkWrite(ops);
-  }
-  await Meta.updateOne({ _id: more.version }, { $set: { at: now, added: docs.length, removed: gone.length, renamed: renames.length, moved: ops.length } }, { upsert: true });
-};
-const runCatalogMigration = async (more) => {
-  if (await Meta.findOne({ _id: more.version })) return;
-  const by = { name: "তৈরি ফর্দ হালনাগাদ", email: "" };
-  const now = new Date();
-  const key = (x) => String(x).trim().toLowerCase();
-  for (const [from, to] of Object.entries(more.rename || {})) {
-    if (await Catalog.findOne({ list: DEFAULT_LIST, name: to })) continue;
-    await Catalog.updateMany({ list: DEFAULT_LIST, name: from }, { $set: { name: to }, $push: { history: { at: now, by, action: "update", changes: [{ field: "name", label: "নাম", from, to }] } } });
-  }
-  for (const [from, to] of Object.entries(more.groupRename || {})) {
-    await Catalog.updateMany({ list: DEFAULT_LIST, group: from }, { $set: { group: to }, $push: { history: { at: now, by, action: "update", changes: [{ field: "group", label: "দল", from, to }] } } });
-  }
-  const have = await Catalog.find({ list: DEFAULT_LIST }, { projection: { name: 1, group: 1, order: 1 } }).toArray();
-  const names = new Set(have.map((x) => key(x.name)));
-  let order = have.reduce((m, x) => Math.max(m, Number(x.order) || 0), 0);
-  const docs = [];
-  const push = (group, name) => {
-    if (names.has(key(name))) return;
-    names.add(key(name));
-    docs.push({ list: DEFAULT_LIST, group, name, qty: null, unit: guessUnit(name), price: null, order: ++order, createdBy: by, createdAt: now });
-  };
-  // এক নামে কয়েকটি জিনিস → আলাদা আলাদা (একই দলে), যুক্ত নামটি সাজেশন থেকে সরে
-  const gone = [];
-  for (const [from, parts] of Object.entries(more.split || {})) {
-    const row = have.find((x) => x.name === from);
-    if (!row) continue;
-    parts.forEach((n) => push(row.group || GENERAL, n));
-    gone.push(row._id);
-  }
-  (more.rows || []).forEach(([group, name]) => push(group, name));
-  if (docs.length) await Catalog.insertMany(docs);
-  if (gone.length) await Catalog.deleteMany({ _id: { $in: gone } });
-  await Meta.updateOne({ _id: more.version }, { $set: { at: now, added: docs.length, split: gone.length } }, { upsert: true });
 };
 /** তালিকায় যোগ করতে পারেন: সাইটের অ্যাডমিন বা কোনো তহবিলের টিমের যে কেউ। বদলাতে/সরাতে: অ্যাডমিন বা কোনো তহবিলের ম্যানেজার। */
 const catalogRole = async (req) => {
   if (!req.user) throw createHttpError(401, "লগইন করা প্রয়োজন");
-  if (req.user.role === "admin") return { add: true, edit: true, manage: true };
+  if (req.user.role === "admin") return { add: true, edit: true };
   const e = req.user.email.toLowerCase();
-  // শুধু চলমান (মুছে ফেলা নয়, শেষ হয়নি) কোনো তহবিলের টিমে থাকলে নতুন নাম যোগ করা যায়।
-  // তৈরি ফর্দ সব তহবিলের জন্য একটাই, তাই বদলানো/সরানো শুধু সুপার অ্যাডমিনের কাজ।
-  const mine = await Events.find({ $or: [{ "managers.email": e }, { "assistants.email": e }], deleted: { $ne: true }, purged: { $ne: true } }, { projection: { endDate: 1, status: 1, managers: 1 } }).toArray();
-  const live = mine.filter((x) => !isOver(x) && x.status !== "closed");
-  return { add: live.length > 0, edit: false, manage: live.some((x) => (x.managers || []).some((p) => p.email === e)) };
+  const [mgr, member] = await Promise.all([Events.findOne({ "managers.email": e }, { projection: { _id: 1 } }), Events.findOne({ $or: [{ "managers.email": e }, { "assistants.email": e }] }, { projection: { _id: 1 } })]);
+  return { add: Boolean(member), edit: Boolean(mgr) };
 };
 const readCatalog = (b) => {
   const name = s(b.name, 120);
@@ -1359,18 +1154,17 @@ const readCatalog = (b) => {
   const qty = b.qty === "" || b.qty === undefined || b.qty === null ? null : money(b.qty);
   const price = b.price === "" || b.price === undefined || b.price === null ? null : money(b.price);
   if (Number.isNaN(qty) || Number.isNaN(price)) throw createHttpError(400, "সংখ্যা সঠিক নয়");
-  // তৈরি ফর্দ একটাই (আগের আলাদা তালিকা আর নেই)
-  return { list: DEFAULT_LIST, group: s(b.group, 80) || GENERAL, name, unit: s(b.unit, 30), qty, price };
+  return { list: s(b.list, 80) || DEFAULT_LIST, group: s(b.group, 80) || GENERAL, name, unit: s(b.unit, 30), qty, price };
 };
 const addToCatalog = async (req, list, { quiet = false } = {}) => {
   const rows = list.map(readCatalog);
-  const have = await Catalog.find({}, { projection: { list: 1, name: 1, group: 1, order: 1 } }).toArray();
+  const lists = [...new Set(rows.map((r) => r.list))];
+  const have = await Catalog.find({ list: { $in: lists } }, { projection: { list: 1, name: 1, group: 1, order: 1 } }).toArray();
   const maxOrder = have.reduce((m, x) => Math.max(m, Number(x.order) || 0), 0);
   const docs = [];
   const skipped = [];
   rows.forEach((r, i) => {
-    // একই জিনিস দুইবার নয়, অন্য দলে হলেও না ("আতপ চাল (পায়েস)" ≈ "আতপ চাল")
-    const dup = have.find((x) => catKey(x.name) === catKey(r.name)) || docs.find((x) => catKey(x.name) === catKey(r.name));
+    const dup = have.find((x) => x.list === r.list && sameName(x.name, r.name)) || docs.find((x) => x.list === r.list && sameName(x.name, r.name));
     if (dup) return skipped.push({ name: r.name, group: dup.group });
     docs.push({ ...r, order: maxOrder + 1 + i, createdBy: who(req), createdAt: new Date() });
   });
@@ -1383,8 +1177,8 @@ const addToCatalog = async (req, list, { quiet = false } = {}) => {
 const catalog = async (req, res, next) => {
   try {
     await ensureSeed();
-    const [items, can] = await Promise.all([Catalog.find({}, { projection: { group: 1, name: 1, unit: 1, qty: 1, price: 1, order: 1 } }).sort({ order: 1 }).limit(6000).toArray(), catalogRole(req)]);
-    const lists = [DEFAULT_LIST];
+    const [items, can] = await Promise.all([Catalog.find({}, { projection: { createdBy: 0, history: 0 } }).sort({ list: 1, order: 1 }).limit(5000).toArray(), catalogRole(req)]);
+    const lists = [...new Set(items.map((i) => i.list))].sort((a, b) => (a === DEFAULT_LIST ? -1 : b === DEFAULT_LIST ? 1 : a.localeCompare(b)));
     // একক ফাঁকা থাকলে নাম দেখে স্বাভাবিক একক; নিয়মগুলো ফ্রন্টেন্ডেও যায় (নতুন লেখা নামের জন্য)
     const rows = items.map((i) => (i.unit ? i : { ...i, unit: guessUnit(i.name) }));
     res.send({ success: true, payload: { lists, items: rows, can, note: seed.note, unitRules: UNIT_RULES } });
@@ -1406,7 +1200,7 @@ const catalogAdd = async (req, res, next) => {
 };
 const loadCatalog = async (req) => {
   const can = await catalogRole(req);
-  if (!can.edit) throw createHttpError(403, "তৈরি ফর্দ বদলাতে পারেন শুধু সুপার অ্যাডমিন");
+  if (!can.edit) throw createHttpError(403, "তালিকা বদলাতে পারেন অ্যাডমিন বা কোনো তহবিলের ম্যানেজার");
   const id = oid(req.params.cid);
   const old = id && (await Catalog.findOne({ _id: id }));
   if (!old) throw createHttpError(404, "জিনিসটি তালিকায় পাওয়া যায়নি");
@@ -1418,8 +1212,7 @@ const catalogEdit = async (req, res, next) => {
     const old = await loadCatalog(req);
     const set = readCatalog({ ...old, ...req.body });
     if (!sameName(set.name, old.name) || set.list !== old.list) {
-      const others = await Catalog.find({ _id: { $ne: old._id } }, { projection: { name: 1, group: 1 } }).toArray();
-      const dup = others.find((x) => catKey(x.name) === catKey(set.name));
+      const dup = await Catalog.findOne({ list: set.list, _id: { $ne: old._id }, name: new RegExp(`^${escRx(set.name)}$`, "i") });
       if (dup) throw createHttpError(409, `"${set.name}" তালিকায় আগে থেকেই আছে (${dup.group})`);
     }
     await Catalog.updateOne({ _id: old._id }, { $set: { ...set, updatedAt: new Date(), updatedBy: who(req) } });
@@ -1442,8 +1235,8 @@ const catalogRemove = async (req, res, next) => {
 /** PATCH /funds/catalog-group { list, from, to } — তালিকার একটি দলের নাম বদল। */
 const catalogGroup = async (req, res, next) => {
   try {
-    if (!(await catalogRole(req)).edit) throw createHttpError(403, "তৈরি ফর্দ বদলাতে পারেন শুধু সুপার অ্যাডমিন");
-    const list = DEFAULT_LIST;
+    if (!(await catalogRole(req)).edit) throw createHttpError(403, "তালিকা বদলাতে পারেন অ্যাডমিন বা কোনো তহবিলের ম্যানেজার");
+    const list = s(req.body?.list, 80) || DEFAULT_LIST;
     const from = s(req.body?.from, 80);
     const to = s(req.body?.to, 80);
     if (!from || !to) throw createHttpError(400, "দলের পুরনো ও নতুন নাম দিন");
@@ -1461,7 +1254,7 @@ const catalogGroup = async (req, res, next) => {
  */
 const findPeople = async (req, res, next) => {
   try {
-    if (!(await catalogRole(req)).manage) throw createHttpError(403, "শুধু অ্যাডমিন বা চলমান তহবিলের ম্যানেজার খুঁজতে পারেন");
+    if (!(await catalogRole(req)).edit) throw createHttpError(403, "শুধু অ্যাডমিন বা তহবিলের ম্যানেজার খুঁজতে পারেন");
     const q = normUser(s(req.query.q, 60));
     if (!q) return res.send({ success: true, payload: [] });
     const rx = new RegExp(escRx(q), "i");
@@ -1570,8 +1363,7 @@ const payPledge = async (req, res, next) => {
     const note = s(req.body?.note, 300) || (minus ? "সংশোধন (বিয়োগ)" : "");
     // টাকা কার হাতে: সহকারী নিজের হাতে নেন; ম্যানেজার যে কারো নাম দিতে পারেন
     const holder = (me.manager && s(req.body?.holder, 120)) || who(req).name;
-    const tender = minus ? {} : ledger.readTender(req.body, amount);
-    const snap = { ...(await ledger.holderSnapshot(event.campaignId, holder, minus ? -amount : amount, event)), ...tender };
+    const snap = await ledger.holderSnapshot(event.campaignId, holder, minus ? -amount : amount, event);
     const p = await ledger.recordPayment({
       cadaId: id,
       amount: minus ? -amount : amount,
@@ -1871,19 +1663,17 @@ const purge = async (req, res, next) => {
     needAdmin(req);
     const event = await loadEvent(req);
     const kind = req.body?.kind || "event";
-    // চিরতরে মোছা: ডেটাবেজ থেকেই সরে যায়, আর ফেরানো যায় না (শুধু সুপার অ্যাডমিন)।
+    const mark = { purged: true, purgedAt: new Date(), purgedBy: who(req) };
     if (kind === "event") {
-      const q = { eventId: event._id };
-      const [en, it, pl, pn] = await Promise.all([Entries.deleteMany(q), Items.deleteMany(q), Pledges.deleteMany(q), db.collection("fundPlan").deleteMany(q)]);
-      await Events.deleteOne({ _id: event._id });
-      return res.send({ success: true, payload: { _id: event._id, removed: { entries: en.deletedCount, items: it.deletedCount, pledges: pl.deletedCount, plan: pn.deletedCount } } });
+      await Events.updateOne({ _id: event._id }, { $set: { ...(event.deleted ? {} : gone(req)), ...mark }, $push: { history: trace(req, "purge") } });
+      return res.send({ success: true, payload: { _id: event._id } });
     }
     const rid = oid(String(req.body?.rid || ""));
     if (!rid) throw createHttpError(400, "অবৈধ আইডি");
     const [Col, f] = kind === "item" ? [Items, { removed: true }] : kind === "entry" ? [Entries, { deleted: true }] : kind === "pledge" ? [Pledges, { deleted: true }] : [];
     if (!Col) throw createHttpError(400, "কী মুছবেন, বোঝা যায়নি");
-    const r = await Col.deleteOne({ _id: rid, eventId: event._id, ...f });
-    if (!r.deletedCount) throw createHttpError(404, "আগে “মুছে ফেলা” তালিকায় পাঠান, তারপর চিরতরে মুছুন");
+    const r = await Col.updateOne({ _id: rid, eventId: event._id, ...f, purged: { $ne: true } }, { $set: mark, $push: { history: trace(req, "purge") } });
+    if (!r.matchedCount) throw createHttpError(404, "আগে “মুছে ফেলা” তালিকায় পাঠান, তারপর চিরতরে মুছুন");
     res.send({ success: true, payload: { _id: rid } });
   } catch (e) {
     next(e);
@@ -1891,8 +1681,6 @@ const purge = async (req, res, next) => {
 };
 
 module.exports = {
-  // আয়োজন (plan.js) এর জন্য
-  helpers: { isOpenPage, needView, needMember, loadEvent, s, money, oid, who, ISO, today, isOver, Events, db },
   listEvents, overview, listPayload, mapLinked, buildOverview, roleIn, canView, campaignOptions, campaignNames, fundForCampaign, holderCash, pledgeReceipt, pledgePayHolder, createEvent, updateEvent,
   listEntries, createEntry, updateEntry, review,
   createItem, updateItem, removeItem, renameGroup,
@@ -1905,4 +1693,6 @@ module.exports = {
   statementAccess,
   statement,
   cashCheck,
+  // আয়োজন (plan.js) একই নিয়মে চলে
+  helpers: { Events, LIVE, s, money, oid, today, who, diff, trace, safeHistory, needView, needMember, needManager },
 };

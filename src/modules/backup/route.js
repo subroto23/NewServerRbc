@@ -1,10 +1,7 @@
 const express = require("express");
 const cronAuth = require("../../../Middleware/cronAuth");
-const createHttpError = require("http-errors");
-const VerifyToken = require("../../../Middleware/verifyToken");
-
-/** ব্যাকআপ শুধু সুপার অ্যাডমিন (role: admin) দেখেন ও চালান; আলাদা অনুমতি দিয়েও খোলে না। */
-const superAdmin = [VerifyToken, (req, res, next) => (req.user?.role === "admin" ? next() : next(createHttpError(403, "এই কাজের অনুমতি আপনার নেই")))];
+const requireRole = require("../../../Middleware/requireRole");
+const { ACCESS } = require("../../lib/roles");
 const mirror = require("./mirror");
 
 /**
@@ -24,8 +21,8 @@ const run = async (req, res, next) => {
 };
 
 backup.get("/sheets", cronAuth, run);
-backup.post("/sheets", superAdmin, run);
-backup.get("/status", superAdmin, async (req, res, next) => {
+backup.post("/sheets", requireRole(ACCESS.admin), run);
+backup.get("/status", requireRole(ACCESS.admin), async (req, res, next) => {
   try {
     res.send({ success: true, payload: await mirror.info() });
   } catch (e) {

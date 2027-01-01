@@ -7,9 +7,9 @@ const newsIdBasedController = async (req, res, next) => {
   try {
     const id = req.params.id;
     // newsDetails
-    const newsDetails = await NewsModel.findOne({ _id: new ObjectId(id) });
+    const newsDetails = await NewsModel.findOne({ _id: new ObjectId(id) }, { projection: { email: 0 } });
     if (!newsDetails) {
-      throw createHttpError("নিউজটি খুজে পাওয়া যায় নি");
+      throw createHttpError(404, "নিউজটি খুজে পাওয়া যায় নি");
     }
 
     return handleSuccess(res, {

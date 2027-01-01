@@ -11,7 +11,7 @@ const ROOT = path.join(__dirname, "..");
       private_key: privateKey.export({ type: "pkcs8", format: "pem" }) }),
   });
   const admin = require(path.join(ROOT, "src/lib/firebaseAdmin"));
-  Object.defineProperty(admin, "auth", { configurable: true, value: () => ({ verifyIdToken: async (t) => { if (!t.includes("@")) throw new Error("bad"); return { email: t, uid: t, name: t.split("@")[0] }; } }) });
+  Object.defineProperty(admin, "auth", { configurable: true, value: () => ({ verifyIdToken: async (t) => { if (!t.includes("@")) throw new Error("bad"); return { email: t, uid: t, name: t.split("@")[0] }; }, createCustomToken: async (uid) => `custom:${uid}` }) });
   // Safety: refuse to run against anything but the in-memory database.
   const { mongodbUrl } = require(path.join(ROOT, "src/secret"));
   if (mongodbUrl !== rs.getUri() || !/^mongodb:\/\/(127\.0\.0\.1|localhost)/.test(mongodbUrl)) {
@@ -41,6 +41,13 @@ const ROOT = path.join(__dirname, "..");
   r = await call("GET", "/api/v1/daily/wish"); check("cron needs secret", r.s === 401, r);
   r = await call("GET", "/due/details/abc"); check("bad id -> 400", r.s === 400, r);
   r = await call("POST", "/api/auth/create", { email: { $ne: null } }, "nope"); check("bad firebase token rejected", r.s === 401, r);
+
+  // The app's login carried into its web pages: same uid only, never one from the body
+  r = await call("POST", "/api/auth/web-session", { uid: "other@rbc.com" }); check("web session needs a firebase token", r.s === 401, r);
+  r = await call("POST", "/api/auth/web-session", {}, userTok.replace(/@/g, "")); check("web session refuses an API token", r.s === 401, r);
+  r = await call("POST", "/api/auth/web-session", { uid: "other@rbc.com" }, "boss@rbc.com"); check("web session is for the signed-in uid", r.s === 200 && r.data.token === "custom:boss@rbc.com", r);
+  await call("POST", "/api/auth/create", {}, "blocked@rbc.com"); await db.authUser.updateOne({ email: "blocked@rbc.com" }, { $set: { disabled: true } });
+  r = await call("POST", "/api/auth/web-session", {}, "blocked@rbc.com"); check("disabled account gets no web session", r.s === 403, r);
 
   await db.authUser.updateOne({ email: "boss@rbc.com" }, { $set: { role: "admin" } });
   const adminTok = userTok; // same token: role is read from the DB on every request
@@ -213,6 +220,8 @@ const ROOT = path.join(__dirname, "..");
     const files = await db.client.db("rbcDatabase").collection("images.files").countDocuments();
     check("only one copy in the database", files === 1, { files });
     r = await call("POST", "/api/v1/uploads/image", { image: `data:image/png;base64,${png}` }); check("upload needs login", r.s === 401, r);
+    { const plain = (await call("POST", "/api/auth/create", {}, "plain@rbc.com")).data;
+      r = await call("POST", "/api/v1/uploads/image", { image: `data:image/png;base64,${png}` }, plain); check("any signed-in member can upload a post picture", r.s === 200 || r.s === 201, r); }
     const missing = await fetch(base + "/api/v1/uploads/image/aaaaaaaaaaaaaaaaaaaaaaaa"); check("unknown image -> 404", missing.status === 404, { s: missing.status }); }
   // প্রথম টাইটেল (প্রণামী পেজের শিরোনাম) মোছা যায় না, বাকিগুলো যায়
   { await call("POST", "/title/heading/create", { title: "প্রণামী শিরোনাম" }, adminTok);

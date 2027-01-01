@@ -203,6 +203,8 @@ const safeHistory = (h, me) => (Array.isArray(h) ? h : []).map((x) => (me.member
 const computeTotals = (event, entries, items, pledges) => {
   const t = { opening: Number(event.openingBalance) || 0, income: 0, expense: 0, advanceGiven: 0, refund: 0, out: 0, cashOut: 0, credit: 0, settled: 0, returned: 0 };
   const bySource = {};
+  // কোন উৎসে কে কত দিলেন (প্রণামী, অনুদান, স্পন্সর…): একই নাম একই উৎসে একবার, টাকা যোগ হয়
+  const incomeBy = {};
   const byCategory = {};
   const shops = {};
   const shop = (name) => {
@@ -245,6 +247,15 @@ const computeTotals = (event, entries, items, pledges) => {
       d.income += a;
       const key = e.source || "other";
       bySource[key] = (bySource[key] || 0) + a;
+      const src = (incomeBy[key] ||= { key, label: SOURCES[key] || key, amount: 0, count: 0, people: {} });
+      const who = String(e.party || e.sourceLabel || "").replace(/\s+/g, " ").trim() || "নাম লেখা নেই";
+      const person = (src.people[who.toLowerCase()] ||= { name: who, amount: 0, count: 0, note: "", last: "" });
+      src.amount += a;
+      src.count += 1;
+      person.amount += a;
+      person.count += 1;
+      if (e.party && e.sourceLabel && !person.note) person.note = String(e.sourceLabel).slice(0, 80);
+      if (String(e.date || "") > person.last) person.last = String(e.date || "");
       if (e.pledgeId) byPledge[e.pledgeId] = (byPledge[e.pledgeId] || 0) + a;
     } else if (e.kind === "expense" || e.kind === "credit") {
       t.expense += a;
@@ -359,6 +370,7 @@ const computeTotals = (event, entries, items, pledges) => {
   return {
     totals: t,
     bySource: Object.entries(bySource).map(([key, amount]) => ({ key, label: SOURCES[key] || key, amount })).sort((a, b) => b.amount - a.amount),
+    incomeBy: Object.values(incomeBy).map((x) => ({ ...x, people: Object.values(x.people).sort((a, b) => b.amount - a.amount) })).sort((a, b) => b.amount - a.amount),
     items: itemRows,
     pledges: pledgeRows,
     advances,
@@ -725,7 +737,8 @@ const buildOverview = (event, me, entries, items, pledges, linked, pending) => {
 /** বিবরণীর এক লাইনের নাম (ছবি/PDF-এ যেমন দেখাবে)। */
 const lineTitle = (e, name) => {
   switch (e.kind) {
-    case "income": return e.party || e.sourceLabel || SOURCES[e.source] || "আয়";
+    // আয়: কে দিলেন · কোন ধরনের (প্রণামী/অনুদান/চাঁদা…), যাতে বিবরণীতে বোঝা যায়
+    case "income": return [e.party || e.sourceLabel, SOURCES[e.source] || "আয়"].filter(Boolean).join(" · ");
     case "refund": return `${e.party || ""} অগ্রিম ফেরত`.trim();
     case "expense": return [e.category || "খরচ", e.party].filter(Boolean).join(" · ");
     case "advance": return `${e.party}-কে অগ্রিম`;

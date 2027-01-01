@@ -81,7 +81,7 @@ const listPlan = async (req, res, next) => {
   try {
     const { event, me } = await needView(req);
     const rows = me.member ? await Plans.find({ eventId: event._id }).limit(5000).toArray() : await openRows(event._id);
-    const write = me.manager || (me.assistant && event.status !== "closed");
+    const write = !me.locked && (me.manager || (me.assistant && event.status !== "closed"));
     res.send({
       success: true,
       payload: {

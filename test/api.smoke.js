@@ -220,6 +220,8 @@ const ROOT = path.join(__dirname, "..");
     const files = await db.client.db("rbcDatabase").collection("images.files").countDocuments();
     check("only one copy in the database", files === 1, { files });
     r = await call("POST", "/api/v1/uploads/image", { image: `data:image/png;base64,${png}` }); check("upload needs login", r.s === 401, r);
+    { const plain = (await call("POST", "/api/auth/create", {}, "plain@rbc.com")).data;
+      r = await call("POST", "/api/v1/uploads/image", { image: `data:image/png;base64,${png}` }, plain); check("any signed-in member can upload a post picture", r.s === 200 || r.s === 201, r); }
     const missing = await fetch(base + "/api/v1/uploads/image/aaaaaaaaaaaaaaaaaaaaaaaa"); check("unknown image -> 404", missing.status === 404, { s: missing.status }); }
   // প্রথম টাইটেল (প্রণামী পেজের শিরোনাম) মোছা যায় না, বাকিগুলো যায়
   { await call("POST", "/title/heading/create", { title: "প্রণামী শিরোনাম" }, adminTok);

@@ -13,7 +13,7 @@
  *     credit  দোকান থেকে বাকিতে কেনা: খরচ হিসেবে ধরা হয়, কিন্তু কারো হাত থেকে এখন টাকা যায় না; দোকানের বাকিতে যোগ হয়
  *     settle  দোকানের বাকি শোধ: যাঁর হাত থেকে দিলেন তাঁর হাতের টাকা কমে; নতুন খরচ নয় (খরচ বাকিতে কেনার দিনই ধরা হয়েছে)
  *   সহকারীর এন্ট্রি "অপেক্ষমাণ" থাকে, ম্যানেজার অনুমোদন দিলে হিসাবে আসে। ম্যানেজারের নিজের এন্ট্রি সরাসরি অনুমোদিত।
- * - সবাই (লগইন ছাড়াও, ইভেন্ট "public" হলে) শুধু অনুমোদিত হিসাব দেখেন; টিম সব দেখে।
+ * - টিমের বাইরে যাঁদের দেখার অনুমতি আছে (visibility.js) তাঁরা শুধু অনুমোদিত হিসাব দেখেন; টিম সব দেখে। লগইন ছাড়া টাকার হিসাব দেখা যায় না।
  */
 const createHttpError = require("http-errors");
 const { ObjectId } = require("mongodb");
@@ -33,6 +33,7 @@ const Catalog = db.collection("fundCatalog");
 const Accounts = db.collection("auth");
 const { normalize: normUser } = require("../../lib/username");
 const { RULES: UNIT_RULES, guessUnit } = require("./units");
+const { readLevel, roleCanView } = require("./visibility");
 
 const KINDS = ["income", "expense", "advance", "refund", "out", "handover", "credit", "settle"];
 /** দোকানের নাম মেলানোর চাবি: বাড়তি ফাঁকা ও ছোট-বড় হাতের অক্ষর বাদ */
@@ -113,7 +114,8 @@ const needAdmin = (req) => {
   if (!req.user) throw createHttpError(401, "লগইন করা প্রয়োজন");
   if (!isAdmin(req)) throw createHttpError(403, "শুধু সুপার অ্যাডমিন এটি করতে পারেন");
 };
-const canView = (event, user) => event.visibility === "public" || (user && (event.visibility === "members" || roleIn(event, user).member));
+/** টাকার হিসাব কে দেখবেন: টিম সব সময়, বাকিরা "কারা দেখবেন" স্তর অনুযায়ী (visibility.js)। লগইন ছাড়া কেউ নয়। */
+const canView = (event, user) => Boolean(user) && (roleIn(event, user).member || roleCanView(event, user.role));
 
 const loadEvent = async (req) => {
   const id = oid(req.params.id);
@@ -365,7 +367,7 @@ const readEventBody = async (b, partial, event = {}) => {
   if (b.place !== undefined) out.place = s(b.place, 200);
   for (const k of ["startDate", "endDate"]) if (b[k] !== undefined) out[k] = ISO.test(b[k]) ? b[k] : "";
   if (b.status !== undefined) out.status = STATUSES.includes(b.status) ? b.status : "active";
-  if (b.visibility !== undefined) out.visibility = ["public", "members", "team"].includes(b.visibility) ? b.visibility : "public";
+  if (b.visibility !== undefined) out.visibility = readLevel(b.visibility);
   if (b.openingBalance !== undefined) {
     out.openingBalance = money(b.openingBalance || 0);
     if (Number.isNaN(out.openingBalance)) throw createHttpError(400, "শুরুর জমা সঠিক নয়");
@@ -564,8 +566,10 @@ const campaignOptions = async (req, res, next) => {
   try {
     const list = await Campaigns.find({}, { projection: { name: 1, year: 1, status: 1 } }).sort({ year: -1, createdAt: -1 }).limit(100).toArray();
     // কোন তালিকা কোনো তহবিলে যুক্ত আছে: যুক্ত করা যায় শুধু খালি জায়গায়
-    const used = await Events.find({ campaignId: { $in: list.map((c) => c._id) }, purged: { $ne: true }, deleted: { $ne: true } }, { projection: { campaignId: 1, title: 1 } }).toArray();
-    const takenBy = new Map(used.map((e) => [String(e.campaignId), { _id: e._id, title: e.title }]));
+    const used = await Events.find({ campaignId: { $in: list.map((c) => c._id) }, purged: { $ne: true }, deleted: { $ne: true } }, { projection: { campaignId: 1, title: 1, visibility: 1, hidden: 1, managers: 1, assistants: 1 } }).toArray();
+    // যে তহবিল দেখার অনুমতি নেই তার নাম ও আইডি যায় না, শুধু জানা যায় তালিকাটি খালি নেই
+    const shown = (e) => canView(e, req.user) && (!e.hidden || isAdmin(req));
+    const takenBy = new Map(used.map((e) => [String(e.campaignId), shown(e) ? { _id: e._id, title: e.title } : { _id: null, title: "অন্য একটি তহবিল" }]));
     res.send({ success: true, payload: list.map((c) => ({ _id: c._id, title: `${c.name} ${bnYear(c.year)}`, year: c.year, status: c.status, fund: takenBy.get(String(c._id)) || null })) });
   } catch (e) {
     next(e);

@@ -142,12 +142,13 @@ async function campaigns(req) {
   const user = userOf(req, docs.auth);
   if (!user) throw fail(401, "লগইন করা প্রয়োজন");
   if (!canContribute(user)) throw fail(403, "এই কাজের অনুমতি আপনার নেই");
+  const { canView } = require("../funds/controller");
   const list = docs.pronamiCampaigns.filter((c) => isManager(user) || c.published === true).sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0));
   const payload = list.map((c) => {
     const rows = docs.cadas.filter((x) => sid(x.campaignId) === sid(c._id));
     const fixed = rows.reduce((t, x) => t + num(x.fixedTk), 0);
     const paid = rows.reduce((t, x) => t + num(x.paidTk), 0);
-    const fund = docs.fundEvents.find((e) => sid(e.campaignId) === sid(c._id) && !e.deleted && !e.hidden && !e.purged && ["public", "members"].includes(e.visibility));
+    const fund = docs.fundEvents.find((e) => sid(e.campaignId) === sid(c._id) && !e.deleted && !e.hidden && !e.purged && canView(e, user));
     return {
       ...c,
       title: title(c),

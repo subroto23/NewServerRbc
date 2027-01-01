@@ -155,6 +155,16 @@ const ROOT = path.join(__dirname, "..");
     check("linked campaign shown", o3.event.campaign?.title === "দুর্গা পূজা ২০২৬", o3.event); }
   r = await call("GET", `${F}/entries?kind=income`, null, viewer); check("pronami payments listed", r.data.payload.items.some((x) => x.linked && x.party === "রাম"), r.data.payload.total);
   r = await call("POST", `${F}/entries`, { kind: "income", amount: 100, pledgeId: String(ram) }, mgr); check("pronami chada must be entered in pronami list", r.s === 400, r);
+  for (const source of ["chada", "pronami"]) {
+    r = await call("POST", `${F}/entries`, { kind: "income", amount: 100, source, party: "রাম" }, asst); check(`free-typed ${source} refused when a list is linked`, r.s === 400, r);
+  }
+  { // তালিকা যুক্ত হওয়ার আগের এন্ট্রি থাকে ও বদলানো যায়; অন্য উৎসকে চাঁদায় বদলানো যায় না
+    const fid = new (require("mongodb").ObjectId)(F.split("/").pop()); const col = db.client.db("rbcDatabase").collection("fundEntries");
+    const old = (await col.insertOne({ eventId: fid, kind: "income", source: "pronami", amount: 70, party: "পুরনো", date: "2026-10-01", holder: "mgr", status: "approved", createdBy: { email: "mgr@rbc.com", name: "mgr" }, createdAt: new Date(), history: [] })).insertedId;
+    r = await call("PATCH", `${F}/entries/${old}`, { amount: 80 }, mgr); check("old free-typed pronami still editable", r.s === 200 && r.data.payload.amount === 80, r);
+    await col.deleteOne({ _id: old });
+    r = await call("PATCH", `${F}/entries/${guest}`, { source: "chada" }, mgr); check("other income cannot become free-typed chada", r.s === 400, r);
+  }
   r = await call("PATCH", F, { campaignId: null }, boss); r = await call("GET", F, null, viewer); check("unlink pronami list", r.data.payload.totals.income === before, r.data.payload.totals);
 
 
@@ -264,7 +274,8 @@ const ROOT = path.join(__dirname, "..");
   const sunil = r.data.payload.pledges.find((p) => p.name === "সুনীল দাস")._id;
   r = await call("PATCH", `${F2}/pledges/${sunil}`, { amount: 1000 }, mgr); check("set dhorjo in pronami list", r.s === 200 && (await db.Cada.findOne({ _id: new (require("mongodb").ObjectId)(sunil) })).fixedTk === 1000, r);
   r = await call("POST", `${F2}/pledges`, { pledges: [{ name: "নতুন দাতা", amount: 200 }, { name: "রতন দাস", amount: 1 }] }, asst); check("add names into pronami list, dup skipped", r.s === 201 && r.data.skipped.length === 1, r.data);
-  r = await call("POST", `${F2}/pledges/${sunil}/pay`, { amount: 500 }, asst); check("assistant collects", r.s === 201, r);
+  r = await call("POST", `${F2}/pledges/${sunil}/pay`, { amount: 500, method: "bkash" }, asst); check("assistant collects", r.s === 201 && r.data.payload.method === "bkash", r);
+  r = await call("GET", `${F2}/entries?pledgeId=${sunil}`, null, mgr); check("payment method kept in the fund", r.data.payload.items[0]?.method === "bkash", r.data.payload.items);
   r = await call("POST", `${F2}/pledges/${sunil}/pay`, { amount: "300", note: "দ্বিতীয় কিস্তি" }, mgr); check("pay again", r.s === 201, r);
   r = await call("POST", `${F2}/pledges/${sunil}/pay`, { amount: 100, minus: true }, asst); check("assistant cannot subtract", r.s === 403, r);
   r = await call("POST", `${F2}/pledges/${sunil}/pay`, { amount: 5000, minus: true }, mgr); check("cannot subtract below zero", r.s === 400, r);

@@ -559,7 +559,7 @@ const mapLinked = (event, campaign, people, pays) => {
       date: ISO.test(x.date) ? x.date : new Date(x.createdAt || Date.now()).toISOString().slice(0, 10),
       party: byId[String(x.cadaId)]?.name || x.name || "",
       note: x.note || (Number(x.amount) < 0 ? "সংশোধন (বিয়োগ)" : ""),
-      method: "cash",
+      method: METHODS.includes(x.method) ? x.method : "cash",
       source: "chada",
       sourceLabel: Number(x.amount) < 0 ? "প্রণামী সংশোধন" : "প্রণামীর তালিকা",
       pledgeId: x.cadaId,
@@ -932,10 +932,22 @@ const listEntries = async (req, res, next) => {
   }
 };
 
+/**
+ * প্রণামীর তালিকা যুক্ত থাকলে গ্রামবাসীর চাঁদা ও প্রণামী শুধু তালিকার নামেই জমা হয় (payPledge), আলাদা আয় হিসেবে নয়;
+ * নইলে ধার্য, জমা ও তহবিলের আয় মেলে না। আগে লেখা এমন এন্ট্রি (old) যেমন আছে তেমনই বদলানো যায়।
+ */
+const LISTED = ["chada", "pronami"];
+const assertListed = (event, e, old = null) => {
+  if (!event.campaignId || e.kind !== "income" || !LISTED.includes(e.source) || e.pledgeId) return;
+  if (old?.kind === "income" && LISTED.includes(old.source)) return;
+  throw createHttpError(400, "গ্রামবাসীর চাঁদা বা প্রণামী প্রণামীর তালিকা থেকে নাম বেছে জমা করুন; অ্যাপ বা পাতা পুরোনো হলে নতুন করে খুলুন");
+};
+
 const createEntry = async (req, res, next) => {
   try {
     const { event, me } = await needMember(req);
     const e = await readEntry(event, req.body || {}, me, req);
+    assertListed(event, e);
     const now = new Date();
     const doc = {
       eventId: event._id,
@@ -970,6 +982,7 @@ const updateEntry = async (req, res, next) => {
     if (!mayChange(me, entry, req)) throw createHttpError(403, "অনুমোদিত এন্ট্রি শুধু ম্যানেজার বদলাতে পারেন");
     if (entry.status === "rejected" && !me.manager) throw createHttpError(409, "বাতিল এন্ট্রি বদলানো যায় না, নতুন এন্ট্রি দিন");
     const e = await readEntry(event, { ...entry, itemId: entry.itemId && String(entry.itemId), pledgeId: entry.pledgeId && String(entry.pledgeId), advanceId: entry.advanceId && String(entry.advanceId), ...req.body }, me, req);
+    assertListed(event, e, entry);
     // সহকারী নিজের এন্ট্রি বদলালেও "কার হাতে" আগের মতোই থাকে
     if (!me.manager) e.holder = entry.holder || e.holder;
     // সহকারী বদলালে আবার অনুমোদনের জন্য যায়
@@ -1372,7 +1385,7 @@ const payPledge = async (req, res, next) => {
       addToIncome: false,
       category: "village",
       user: { email: req.user.email, name: req.user.name || req.user.email },
-      extra: snap,
+      extra: { ...snap, method: METHODS.includes(req.body?.method) ? req.body.method : "cash" },
     });
     if (!minus) ledger.notify(p.name, p.amount);
     res.status(201).send({ success: true, payload: p });

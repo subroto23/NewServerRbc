@@ -26,6 +26,8 @@ const villagePeopleRoute = require("./modules/villagePeople/route");
 const { allowedOrigins } = require("./secret");
 // MongoDB-তে যা লেখা হয়, তা Google Sheet-এও যায় (কোনো controller বদলাতে হয় না)
 const sheetMirror = require("./modules/backup/mirror");
+// কিছু মোছার আগে তার কপি রাখা হয়, পরে ফেরানো যায় (modules/trash)
+require("./modules/trash/store").install(require("./Dbconfig/DatabaseConfig").client, sheetMirror.currentReq);
 sheetMirror.install(require("./Dbconfig/DatabaseConfig").client);
 const { securityHeaders, sanitizeInput, apiLimiter } = require("../Middleware/security");
 const { notFound, errorHandler } = require("../Middleware/errorHandler");
@@ -185,6 +187,8 @@ app.use("/api/v1/present", require("./modules/present/route").presentRouter);
 // ইভেন্ট তহবিল (পূজা বা অনুষ্ঠানের আলাদা হিসাব; public ইভেন্ট লগইন ছাড়াও দেখা যায়)
 app.use("/api/v1/funds", require("./modules/funds/route"));
 app.use("/api/v1/backup", require("./modules/backup/route"));
+// মুছে ফেলা তথ্য দেখা ও ফেরানো (সুপার অ্যাডমিন)
+app.use("/api/v1/trash", require("./modules/trash/route"));
 
 app.use(notFound);
 app.use(errorHandler);

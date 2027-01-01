@@ -81,19 +81,6 @@ const notify = (name, amount) =>
     deepLink: "rbc://meeting",
   }).catch((error) => console.error("push notification failed:", error.message));
 
-/**
- * জমা নেওয়ার সময়ের ক্যালকুলেটর: কত টাকা হাতে দিলেন, কত ফেরত দেওয়া হলো।
- * দিলেন ≥ জমা হতে হবে; ফেরত = দিলেন − জমা। রশিদে ও জমার রেকর্ডে স্থায়ীভাবে থাকে।
- */
-const readTender = (body = {}, amount) => {
-  if (body.given === undefined || body.given === null || body.given === "") return {};
-  const given = round2(Number(String(body.given).replace(/[০-৯]/g, (d) => "০১২৩৪৫৬৭৮৯".indexOf(d)).replace(/,/g, "")));
-  if (!(given > 0) || !Number.isFinite(given)) throw createHttpError(400, "কত টাকা দিলেন, সঠিক অঙ্ক লিখুন");
-  if (!(amount > 0)) throw createHttpError(400, "বিয়োগে ক্যালকুলেটর লাগে না");
-  if (given < amount) throw createHttpError(400, `দিলেন ${given} টাকা, কিন্তু জমা ${amount} টাকা; দেওয়া টাকা জমার চেয়ে কম হতে পারে না`);
-  return { given, change: round2(given - amount) };
-};
-
 const readPaymentInput = (body = {}) => ({
   amount: parseAmount(body.amount),
   note: cleanText(body.note),
@@ -112,8 +99,7 @@ const addPayment = async (req, res, next) => {
     const cadaId = new ObjectId(req.params.id);
     const cada = await Cada.findOne({ _id: cadaId }, { projection: { campaignId: 1 } });
     if (cada) await require("./campaigns").assertOpen(cada.campaignId);
-    const tender = readTender(req.body, input.amount);
-    const extra = { ...(await holderSnapshot(cada?.campaignId, cleanText(req.body?.holder, 120) || req.user.name || req.user.email, input.amount)), ...tender };
+    const extra = await holderSnapshot(cada?.campaignId, cleanText(req.body?.holder, 120) || req.user.name || req.user.email, input.amount);
     const payment = await recordPayment({ ...input, note: input.note || (minus ? "সংশোধন (বিয়োগ)" : ""), cadaId, user: req.user, extra });
     if (!minus) notify(payment.name, payment.amount);
     return handleSuccess(res, {
@@ -156,7 +142,6 @@ const buildReceipt = async (cadaId, payId) => {
     note: x.note || "",
     holder: x.holder || x.createdBy?.name || x.createdBy?.email || "",
     by: x.createdBy?.name || x.createdBy?.email || "",
-    ...(x.given ? { given: toNumber(x.given), change: toNumber(x.change) } : {}),
   });
   const fixed = toNumber(cada.fixedTk);
   const paid = toNumber(cada.paidTk);
@@ -268,4 +253,4 @@ const bulkAdd = async (req, res, next) => {
   }
 };
 
-module.exports = { readTender, recordPayment, addPayment, listPayments, notify, readPaymentInput, bulkAdd, holderSnapshot, buildReceipt, receipt, changeHolder, setHolder };
+module.exports = { recordPayment, addPayment, listPayments, notify, readPaymentInput, bulkAdd, holderSnapshot, buildReceipt, receipt, changeHolder, setHolder };

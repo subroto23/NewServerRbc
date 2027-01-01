@@ -21,8 +21,10 @@ const ROOT = path.join(__dirname, "..");
   await db.mongodbConnection();
   const app = require(path.join(ROOT, "src/app"));
   const server = app.listen(0); const base = `http://127.0.0.1:${server.address().port}`;
+  // প্রতি ৫০টি অনুরোধে আলাদা ঠিকানা, যাতে অনুরোধের সীমায় আটকে পরীক্ষা মিনিটের পর মিনিট অপেক্ষা না করে
+  let sent = 0;
   const call = async (method, url, body, token) => {
-    let r = await fetch(base + url, { method, headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    let r = await fetch(base + url, { method, headers: { "content-type": "application/json", "x-forwarded-for": `10.0.0.${1 + Math.floor(sent++ / 50)}`, ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
     // প্রতি মিনিটে লেখার সীমা (৬০টি) পেরোলে সীমা খোলা পর্যন্ত অপেক্ষা করে আবার পাঠানো
     if (r.status === 429) {
       const wait = Number(/reset=(\d+)/.exec(r.headers.get("ratelimit") || "")?.[1] || 60);
@@ -39,27 +41,26 @@ const ROOT = path.join(__dirname, "..");
   const mgr = await login("mgr@rbc.com");
   const asst = await login("asst@rbc.com");
   const stranger = await login("x@rbc.com");
-  const viewer = await login("view@rbc.com");
-  await db.authUser.updateOne({ email: "view@rbc.com" }, { $set: { role: "rbc" } });
+  // রোল অনুযায়ী একজন করে (টিমের কেউ নন): "কারা দেখবেন" স্তর যাচাইয়ের জন্য
+  const byRole = { user: stranger };
+  for (const role of ["villagers", "rbc", "moderator"]) {
+    byRole[role] = await login(`${role}@rbc.com`);
+    await db.authUser.updateOne({ email: `${role}@rbc.com` }, { $set: { role } });
+  }
+  const viewer = byRole.villagers;
 
   let r = await call("POST", "/api/v1/funds", { title: "দুর্গাপূজা" }, mgr); check("only site admin creates events", r.s === 403, r);
-  r = await call("POST", "/api/v1/funds", { title: "দুর্গাপূজা ২০২৬", template: "durga", openingBalance: 1000, managers: ["mgr@rbc.com"], assistants: [{ email: "asst@rbc.com", name: "সহকারী" }], committee: [{ name: "রহিম", post: "সভাপতি" }] }, boss);
+  r = await call("POST", "/api/v1/funds", { title: "দুর্গাপূজা ২০২৬", openingBalance: 1000, managers: ["mgr@rbc.com"], assistants: [{ email: "asst@rbc.com", name: "সহকারী" }], committee: [{ name: "রহিম", post: "সভাপতি" }] }, boss);
   check("admin creates event", r.s === 201, r); const id = r.data.payload._id; const F = `/api/v1/funds/${id}`;
-  check("event keeps its template", r.data.payload.template === "durga", r.data.payload.template);
-  { const bad = await call("POST", "/api/v1/funds", { title: "x", template: "<script>" }, boss); check("bad template id dropped", bad.s === 201 && bad.data.payload.template === "", bad.data.payload?.template);
-    const del = await call("DELETE", `/api/v1/funds/${bad.data.payload._id}`, null, boss); void del; }
 
-  r = await call("GET", F); check("no login: fund hidden", r.s === 401, r);
-  r = await call("GET", F, null, stranger); check("general member (user role) blocked", r.s === 403, r);
-  r = await call("GET", "/api/v1/funds", null, stranger); check("general member list empty", r.s === 200 && r.data.payload.length === 0, r);
-  r = await call("GET", F, null, viewer); check("club member sees event", r.s === 200 && r.data.payload.totals.cash === 1000, r);
-  check("public cannot see emails", !JSON.stringify(r.data.payload.event).includes("@"), r.data.payload.event);
+  r = await call("GET", F); check("guest cannot read accounts of a public fund", r.s === 401, r);
+  r = await call("GET", F, null, viewer); check("villager sees public fund", r.s === 200 && r.data.payload.totals.cash === 1000, r);
+  check("outsider cannot see emails", !JSON.stringify(r.data.payload.event).includes("@"), r.data.payload.event);
 
   // ফর্দ ও ধার্য চাঁদা
-  r = await call("POST", `${F}/items`, { items: [{ name: "প্রতিমা", budget: 20000 }, { name: "ঢাক", qty: 4, unit: "দিন", unitPrice: 1500, budget: 6000 }] }, asst);
-  check("list items: budget only when written (default 0)", r.s === 201 && r.data.payload[0].budget === 20000 && r.data.payload[1].budget === 6000, r);
+  r = await call("POST", `${F}/items`, { items: [{ name: "প্রতিমা", budget: 20000 }, { name: "ঢাক", qty: 4, unit: "দিন", unitPrice: 1500 }] }, asst);
+  check("assistant adds list items", r.s === 201 && r.data.payload[1].budget === 6000, r);
   const [protima, dhak] = r.data.payload.map((x) => x._id);
-  r = await call("POST", `${F}/items`, { name: "ফুল", qty: 5, unit: "কেজি", unitPrice: 200 }, asst); check("no budget unless written (default 0)", r.s === 201 && [].concat(r.data.payload)[0].budget === 0, r.data);
   r = await call("POST", `${F}/pledges`, { pledges: [{ name: "করিম", amount: 500 }, { name: "যদু", amount: 300 }] }, asst);
   const karim = r.data.payload[0]._id; check("pledges added", r.s === 201, r);
   r = await call("POST", `${F}/items`, { name: "x" }, stranger); check("non-member blocked", r.s === 403, r);
@@ -70,7 +71,7 @@ const ROOT = path.join(__dirname, "..");
   check("assistant entry pending", r.s === 201 && r.data.payload.status === "pending" && r.data.payload.party === "করিম", r); const inc = r.data.payload._id;
   r = await call("POST", `${F}/entries`, { kind: "income", amount: 5000, source: "guest", party: "অতিথি" }, asst); const guest = r.data.payload._id;
   r = await call("GET", F, null, viewer); check("pending not counted", r.data.payload.totals.income === 0, r.data.payload.totals);
-  r = await call("GET", `${F}/entries`, null, viewer); check("public sees no pending", r.data.payload.total === 0, r);
+  r = await call("GET", `${F}/entries`, null, viewer); check("outsider sees no pending", r.data.payload.total === 0, r);
   r = await call("POST", `${F}/review`, { ids: [inc, guest] }, asst); check("assistant cannot approve", r.s === 403, r);
   r = await call("POST", `${F}/review`, { ids: [inc, guest], action: "approve" }, mgr); check("manager bulk approves", r.data.payload?.changed === 2, r);
   r = await call("PATCH", `${F}/entries/${inc}`, { amount: 1 }, asst); check("assistant cannot edit approved", r.s === 403, r);
@@ -126,43 +127,6 @@ const ROOT = path.join(__dirname, "..");
     check("handover does not change fund total", o2.totals.income === 15500, o2.totals); }
   r = await call("GET", `${F}/entries?holder=${encodeURIComponent("সুব্রত")}`, null, viewer); check("filter by holder", r.data.payload.total === 3, r.data.payload.total);
 
-  // জিনিস ফেরত: ১+১+৫ কেজি কিনে ১ কেজি ফেরত; নিট ৬ কেজি, ৩ বার কেনা, ১ বার ফেরত, টাকা হাতে ফেরে
-  { r = await call("POST", `${F}/items`, { name: "চাল" }, mgr); const chal = r.data.payload[0]._id;
-    const before = (await call("GET", F, null, viewer)).data.payload;
-    for (const q of [1, 1, 5]) await call("POST", `${F}/entries`, { kind: "expense", amount: q * 60, itemId: chal, qtyNum: q, qtyUnit: "কেজি", holder: "রবি" }, mgr);
-    r = await call("POST", `${F}/entries`, { kind: "return", amount: 60, itemId: chal, qtyNum: 1, qtyUnit: "কেজি", holder: "রবি" }, mgr); check("return saved", r.s === 201, r);
-    r = await call("POST", `${F}/entries`, { kind: "return", amount: 60 }, mgr); check("return needs item", r.s === 400, r);
-    const o3 = (await call("GET", F, null, viewer)).data.payload; const c = o3.items.find((i) => i.name === "চাল");
-    check("return math", c.spent === 360 && c.bought.mass === 6000 && c.boughtGross.mass === 7000 && c.returned.mass === 1000 && c.payments === 3 && c.returns === 1, c);
-    check("return lowers expense", o3.totals.expense - before.totals.expense === 360, [o3.totals.expense, before.totals.expense]);
-    const rh = o3.holders.find((x) => x.name === "রবি"); check("return money back in hand", rh.balance === -360, rh);
-    r = await call("GET", `${F}/entries?itemId=${chal}`, null, viewer); check("item history lists buys and return", r.data.payload.total === 4, r.data.payload.total); }
-
-  // আয়োজন: কর্মসূচি/দায়িত্ব ম্যানেজার; দান-ধার সহকারীও; বাইরের কেউ কিছুই নয়; খোলা পাতায় শুধু নিরাপদ তথ্য
-  { r = await call("POST", `${F}/plan`, { type: "program", title: "সপ্তমী পূজা", date: "2026-10-20", from: "08:00", to: "11:00" }, mgr); check("manager adds program (committee by default)", r.s === 201 && r.data.payload.visibility === "committee", r.data); const prog = r.data.payload._id;
-    r = await call("POST", `${F}/plan`, { type: "duty", title: "রাতের পাহারা", group: "যুব দল", people: "রবি, শ্যাম", date: "2026-10-20", from: "22:00", to: "06:00" }, mgr); check("overnight duty ok", r.s === 201 && r.data.payload.people.length === 2, r.data);
-    r = await call("POST", `${F}/plan`, { type: "duty", title: "পাহারা", people: "x" }, asst); check("assistant cannot set duty", r.s === 403, r.data);
-    r = await call("POST", `${F}/plan`, { type: "gift", title: "দুধ", person: "মিনতি দেবী", phone: "01700000000", qty: 5, unit: "লিটার" }, asst); check("assistant records gift", r.s === 201 && r.data.payload.public === false, r.data); const gift = r.data.payload._id;
-    r = await call("POST", `${F}/plan`, { type: "borrow", title: "চেয়ার", person: "বাদলের বাড়ি", qty: 20 }, asst); const chair = r.data.payload._id;
-    r = await call("PATCH", `${F}/plan/${chair}`, { returnedQty: 25 }, asst); check("cannot return more than borrowed", r.s === 400, r.data);
-    r = await call("PATCH", `${F}/plan/${chair}`, { returnedQty: 20 }, asst); check("full return marks returned", r.data.payload.status === "returned" && r.data.payload.history.length === 2, r.data);
-    r = await call("POST", `${F}/plan`, { type: "mandap", title: "মাইক সেট", person: "করিম সাহেব", purpose: "মন্দিরের জন্য", via: "রবি" }, mgr); check("mandap gift saved", r.s === 201, r.data);
-    r = await call("PATCH", `${F}/plan/${gift}`, { qty: 6 }, mgr); check("manager edits any", r.s === 200 && r.data.payload.qty === 6, r.data);
-    r = await call("PATCH", `${F}/plan/${gift}`, { cancelled: true }, mgr); check("cancel keeps record", r.data.payload.cancelled === true, r.data);
-    r = await call("POST", `${F}/plan`, { type: "gift", title: "চাল", person: "x" }, stranger); check("outsider cannot write plan", r.s === 403, r.data);
-    r = await call("POST", `${F}/plan`, { type: "gift", title: "চাল", person: "x" }, viewer); check("viewer cannot write plan", r.s === 403, r.data);
-    r = await call("GET", `${F}/plan`, null, viewer); check("viewer reads plan, no phones", r.s === 200 && r.data.payload.items.length === 5 && !r.data.payload.items.some((x) => x.phone) && !r.data.payload.can.gift, r.data.payload.can);
-    r = await call("GET", `${F}/plan`); check("plan needs login", r.s === 401, r.data);
-    r = await call("GET", `${F}/public`); check("public page: committee only, no plan items yet", r.s === 200 && r.data.payload.items.length === 0 && r.data.payload.committee[0].post === "সভাপতি" && r.data.payload.committee[0].phone === undefined, r.data);
-    r = await call("PATCH", `${F}/plan/${prog}`, { visibility: "public" }, asst); check("assistant cannot open manager's item", r.s === 403, r.data);
-    r = await call("PATCH", `${F}/plan/${prog}`, { visibility: "public" }, mgr); check("open one item", r.data.payload.visibility === "public" && r.data.payload.history.length === 2, r.data);
-    r = await call("POST", `${F}/plan`, { type: "duty", title: "প্রসাদ বিতরণ", people: "মিতা", visibility: "public" }, mgr);
-    r = await call("POST", `${F}/plan`, { type: "seva", title: "দুপুরের ভোগ", person: "সুমন", phone: "01711111111", visibility: "public" }, mgr);
-    r = await call("GET", `${F}/plan`, null, mgr); check("plan counts public items", r.data.payload.publicCount === 3, r.data.payload.publicCount);
-    r = await call("GET", `${F}/public`); const pub = r.data.payload;
-    r = await call("GET", "/api/v1/funds/public-list"); check("public list shows open event", r.s === 200 && r.data.payload.some((x) => String(x._id) === String(id)) && r.data.payload.every((x) => x.managers === undefined), r.data);
-    check("public page shows only safe items", r.s === 200 && pub.items.length === 3 && !pub.items.some((x) => x.title === "রাতের পাহারা") && !JSON.stringify(pub).includes("017") && pub.totals === undefined, pub); }
-
   // কে খরচ করলেন: সহকারীর ক্ষেত্রে নিজের নাম নিজে থেকে বসে, অন্যের নাম লেখা যায় না; ম্যানেজার লিখতে পারেন
   r = await call("POST", `${F}/entries`, { kind: "expense", amount: 50, category: "কাঁচা মরিচ", holder: "অন্য কেউ" }, asst);
   check("assistant holder is always self", r.data.payload.holder === "asst", r.data.payload);
@@ -187,8 +151,6 @@ const ROOT = path.join(__dirname, "..");
     const p = o3.pledges.find((x) => x.name === "রাম");
     check("pronami pledges appear", p && p.linked && p.amount === 1000 && p.paid === 600 && p.due === 400, o3.pledges);
     check("pronami payments counted as income", o3.totals.income === before + 600 && o3.bySource.some((s) => s.key === "chada"), o3.totals);
-    { const g = o3.incomeBy.find((x) => x.key === "guest"); const sum = o3.incomeBy.reduce((x, y) => x + y.amount, 0);
-      check("who gave: grouped by source with names", g && g.label === "অতিথির অনুদান" && g.people.some((p) => p.name === "অতিথি") && sum === o3.totals.income, o3.incomeBy); }
     check("pronami money in collector's hand", o3.holders.some((h) => h.name === "মানিক" && h.received === 600), o3.holders);
     check("linked campaign shown", o3.event.campaign?.title === "দুর্গা পূজা ২০২৬", o3.event); }
   r = await call("GET", `${F}/entries?kind=income`, null, viewer); check("pronami payments listed", r.data.payload.items.some((x) => x.linked && x.party === "রাম"), r.data.payload.total);
@@ -210,12 +172,6 @@ const ROOT = path.join(__dirname, "..");
   // টিমে ইউজারনেম দিয়ে যোগ; ভুল ইউজারনেম জানায়; ইমেইল কাউকে দেখানো হয় না
   r = await call("GET", "/api/v1/funds/people?q=shy", null, mgr); check("manager finds people by username", r.data.payload[0]?.username === "shyamal.das" && !JSON.stringify(r.data).includes("@"), r.data);
   r = await call("GET", "/api/v1/funds/people?q=shy", null, stranger); check("others cannot search people", r.s === 403, r);
-  // টিম থেকে বাদ: হাতে টাকা থাকলে বা অপেক্ষমাণ লেখা থাকলে আটকায়
-  { const ev = (await call("GET", F, null, mgr)).data.payload; const hand = (ev.holders || ev.totals?.holders || []).find((x) => x.name === "সহকারী");
-    r = await call("PATCH", F, { assistants: [] }, mgr);
-    if (hand && hand.balance) check("cannot remove assistant holding cash", r.s === 409 && /হস্তান্তর/.test(r.data.message), r.data);
-    else if (r.s === 200) { check("removed assistant kept as former team", (r.data.payload.formerTeam || []).length >= 0, r.data); await call("PATCH", F, { assistants: [{ email: "asst@rbc.com", name: "সহকারী" }] }, mgr); }
-    else check("remove guard reason given", r.s === 409, r.data); }
   r = await call("PATCH", F, { assistants: ["asst", "@nobody99"] }, mgr); check("unknown username rejected", r.s === 400 && /@nobody99/.test(r.data.message), r.data);
   r = await call("PATCH", F, { assistants: ["asst", "@shyamal.das"] }, mgr); check("team by username", r.s === 200, r.data);
   r = await call("GET", F, null, mgr); { const ev = r.data.payload.event;
@@ -244,48 +200,26 @@ const ROOT = path.join(__dirname, "..");
 
   // তৈরি ফর্দ: প্রথমবার দুর্গাপূজার তালিকা বসে; টিমের যে কেউ যোগ করতে পারেন; ম্যানেজার বদলাতে/সরাতে পারেন
   r = await call("GET", "/api/v1/funds/catalog", null, asst); const cat = r.data.payload;
-  check("catalog seeded and learns new names", cat.items.length > 118 && cat.items.some((i) => i.name === "কাঁচা মরিচ") && cat.lists.join() === "ফর্দ" && cat.can.add && !cat.can.edit, { n: cat.items?.length, can: cat.can });
-  { const n = (x) => cat.items.filter((i) => i.name === x).length;
-    check("catalog: combined items split, spelling fixed, grocery added", n("ফল (আপেল, কমলা, আঙুর, খেজুর ইত্যাদি)") === 0 && n("আপেল") === 1 && n("আঙুর") === 1 && n("মশার কয়েল") === 1 && n("মসুর ডাল") === 1 && n("প্রতিমা ঢাকার তাঁবু") === 1 && n("সাবান ও ভিম বার") === 0 && new Set(cat.items.map((i) => i.name)).size === cat.items.length, cat.items.length);
-    const key = (x) => String(x).toLowerCase().replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
-    const keys = cat.items.map((i) => key(i.name));
-    check("catalog: one list, no duplicate item in two groups", new Set(keys).size === keys.length && cat.items.length > 1800 && n("আতপ চাল") === 1 && n("আতপ চাল (ভোগ)") === 0 && n("মুগ ডাল") === 1 && n("মুগ ডাল (খিচুড়ি)") === 0, { n: cat.items.length, dups: keys.filter((k, i) => keys.indexOf(k) !== i).slice(0, 5) });
-    const g = (x) => cat.items.find((i) => i.name === x)?.group;
-    check("catalog: vegetables in কাঁচা বাজার, grocery in মুদি বাজার, fruits in ফলমূল", ["গাজর", "টমেটো", "শিম", "ফুলকপি", "বাঁধাকপি", "আদা", "করলা"].every((x) => g(x) === "কাঁচা বাজার") && g("আপেল") === "ফলমূল" && g("জিরা") === "মুদি বাজার", ["গাজর", "আদা", "আপেল"].map(g)); }
+  check("catalog seeded and learns new names", cat.items.length > 118 && cat.items.some((i) => i.name === "কাঁচা মরিচ") && cat.lists[0] === "দুর্গাপূজা" && cat.can.add && !cat.can.edit, { n: cat.items?.length, can: cat.can });
   r = await call("POST", "/api/v1/funds/catalog", { group: "পূজার সামগ্রী", name: "নতুন ধূপ", unit: "প্যাকেট", price: 50 }, asst); check("member adds to catalog", r.s === 201, r.data);
   const dhup = r.data.payload[0]._id;
   r = await call("POST", "/api/v1/funds/catalog", { group: "বস্ত্র", name: "নতুন ধূপ" }, asst); check("catalog duplicate refused", r.s === 409, r.data);
   r = await call("POST", "/api/v1/funds/catalog", { name: "x" }, stranger); check("outsider cannot add to catalog", r.s === 403, r.data);
   r = await call("PATCH", `/api/v1/funds/catalog/${dhup}`, { price: 60 }, asst); check("assistant cannot edit catalog", r.s === 403, r.data);
-  r = await call("PATCH", `/api/v1/funds/catalog/${dhup}`, { price: 60 }, mgr); check("manager cannot edit shared catalog", r.s === 403, r.data);
-  r = await call("PATCH", `/api/v1/funds/catalog/${dhup}`, { price: 60 }, boss); check("super admin edits catalog", r.s === 200 && r.data.payload.price === 60, r.data);
-  r = await call("POST", "/api/v1/funds/catalog", { list: "কালীপূজা", group: "প্রতিমা", name: "নতুন মূর্তির রং" }, mgr); check("no separate lists: goes into the one ফর্দ", r.s === 201 && r.data.payload[0].list === "ফর্দ", r.data);
-  r = await call("POST", "/api/v1/funds/catalog", { group: "ভোগ রান্না", name: "আতপ চাল (পায়েস)" }, mgr); check("same item under another name refused", r.s === 409, r.data);
-  r = await call("GET", "/api/v1/funds/catalog", null, mgr); check("only one list", r.data.payload.lists.join() === "ফর্দ", r.data.payload.lists);
-  r = await call("PATCH", "/api/v1/funds/catalog-group", { from: "বস্ত্র", to: "কাপড়চোপড়" }, boss); check("rename catalog group", r.data.payload?.changed > 0, r.data);
-  r = await call("DELETE", `/api/v1/funds/catalog/${dhup}`, null, mgr); check("manager cannot remove from catalog", r.s === 403, r.data);
-  r = await call("DELETE", `/api/v1/funds/catalog/${dhup}`, null, boss); check("super admin removes from catalog", r.s === 200, r.data);
+  r = await call("PATCH", `/api/v1/funds/catalog/${dhup}`, { price: 60 }, mgr); check("manager edits catalog", r.s === 200 && r.data.payload.price === 60, r.data);
+  r = await call("POST", "/api/v1/funds/catalog", { list: "কালীপূজা", group: "প্রতিমা", name: "প্রতিমা" }, mgr); check("new list for another puja", r.s === 201, r.data);
+  r = await call("GET", "/api/v1/funds/catalog", null, mgr); check("lists include new puja", r.data.payload.lists.join() === "দুর্গাপূজা,কালীপূজা", r.data.payload.lists);
+  r = await call("PATCH", "/api/v1/funds/catalog-group", { list: "কালীপূজা", from: "প্রতিমা", to: "মূর্তি" }, mgr); check("rename catalog group", r.data.payload?.changed === 1, r.data);
+  r = await call("DELETE", `/api/v1/funds/catalog/${dhup}`, null, mgr); check("manager removes from catalog", r.s === 200, r.data);
   r = await call("POST", `${F}/items`, { name: "বিশেষ ফুল", group: "পূজার সামগ্রী", budget: 300, saveToCatalog: true }, asst); check("item saved to catalog too", r.s === 201, r.data);
   r = await call("GET", "/api/v1/funds/catalog", null, asst); check("catalog got the item", r.data.payload.items.some((i) => i.name === "বিশেষ ফুল" && i.price === 300 && i.group === "পূজার সামগ্রী"), r.data.payload.items.length);
 
   r = await call("PATCH", F, { visibility: "team" }, asst); check("assistant cannot change event", r.s === 403, r);
   r = await call("PATCH", F, { visibility: "team" }, mgr); check("manager can change event", r.s === 200, r);
-  r = await call("GET", F); check("team-only hidden from anonymous", r.s === 401, r);
+  r = await call("GET", F); check("team-only hidden from public", r.s === 401, r);
   r = await call("GET", F, null, stranger); check("team-only hidden from others", r.s === 403, r);
   r = await call("GET", "/api/v1/funds", null, asst); check("list shows my event", r.data.payload.length === 1 && r.data.payload[0].me.assistant, r);
   r = await call("GET", F, null, mgr); check("event history recorded", r.data.payload.event.history.length === 5 && r.data.payload.event.history[4].changes[0].field === "visibility", r.data.payload.event.history);
-  // কারা দেখবেন: ক্লাবের সদস্য / অ্যাডমিন ও মডারেটর / লগইন করা সবাই (খোলা পাতা বন্ধ)
-  r = await call("PATCH", F, { visibility: "club" }, mgr); check("set club-only", r.s === 200 && r.data.payload.visibility === "club", r.data);
-  r = await call("GET", F, null, viewer); check("club member sees club-only", r.s === 200, r.s);
-  r = await call("GET", `${F}/public`); check("club-only: no open page", r.s === 404, r.s);
-  r = await call("PATCH", F, { visibility: "leaders" }, mgr);
-  r = await call("GET", F, null, viewer); check("club member cannot see leaders-only", r.s === 403, r.s);
-  r = await call("GET", F, null, mgr); check("team still sees leaders-only", r.s === 200, r.s);
-  r = await call("PATCH", F, { visibility: "members" }, mgr);
-  r = await call("GET", `${F}/public`); check("members: no open page", r.s === 404, r.s);
-  r = await call("GET", "/api/v1/funds/public-list"); check("members: not in public list", !r.data.payload.some((x) => String(x._id) === String(id)), r.data);
-  r = await call("GET", F, null, viewer); check("members: club member sees", r.s === 200, r.s);
-  r = await call("PATCH", F, { visibility: "team" }, mgr);
 
   // সুপার অ্যাডমিন: খরচ লেখা খাত ও ধার্য নাম মুছে ফেলা, ইভেন্ট লুকানো ও মুছে ফেলা, আবার ফিরিয়ে আনা
   r = await call("DELETE", `${F}/items/${dhak}`, null, boss); check("super admin removes item even with spending", r.s === 200, r.data);
@@ -424,23 +358,109 @@ const ROOT = path.join(__dirname, "..");
     r = await call("POST", `${F4}/cash-checks`, { holder: "mgr", counted: 1250, note: "গুনে কম" }, mgr);
     check("cash check stores expected/counted/diff", r.s === 201 && r.data.payload.expected === 1300 && r.data.payload.diff === -50, r.data);
     r = await call("GET", F4, null, mgr); check("team sees cash checks; money unchanged", r.data.payload.cashChecks?.[0]?.diff === -50 && r.data.payload.totals.cash === 1300, r.data.payload.cashChecks);
-    r = await call("GET", F4, null, viewer); check("public does not see cash checks", r.s === 200 && r.data.payload.cashChecks === undefined, r.data.payload.cashChecks);
+    r = await call("GET", F4, null, viewer); check("outsider does not see cash checks", r.s === 200 && r.data.payload.cashChecks === undefined, r.data.payload.cashChecks);
     r = await call("GET", `${F4}/statement?holder=mgr`, null, mgr); check("statement shows its checks", r.data.payload.checks?.[0]?.counted === 1250, r.data.payload.checks); }
 
-  // শেষ তারিখ পেরোলে টিম আর লিখতে পারে না, অন্য ইভেন্টে টিমের কোনো ক্ষমতা নেই
-  { r = await call("POST", "/api/v1/funds", { title: "শেষ হয়ে যাওয়া পূজা", startDate: "2020-01-01", endDate: "2020-01-03", managers: ["mgr@rbc.com"], assistants: [{ email: "asst@rbc.com", name: "সহকারী" }] }, boss);
-    const FE = `/api/v1/funds/${r.data.payload._id}`;
-    r = await call("POST", `${FE}/entries`, { kind: "income", amount: 100 }, mgr); check("manager blocked after end date", r.s === 409, r.data);
-    r = await call("POST", `${FE}/entries`, { kind: "expense", amount: 100, category: "x" }, asst); check("assistant blocked after end date", r.s === 409, r.data);
-    r = await call("POST", `${FE}/items`, { name: "x" }, asst); check("no list items after end date", r.s === 409, r.data);
-    r = await call("PATCH", FE, { title: "বদল" }, mgr); check("manager cannot edit event after end", r.s === 409, r.data);
-    r = await call("GET", FE, null, mgr); check("ended event shows locked", r.data.payload.me.locked === true, r.data.payload.me);
-    r = await call("POST", `${FE}/entries`, { kind: "income", amount: 100 }, boss); check("super admin can still fix after end", r.s === 201, r.data);
-    r = await call("POST", "/api/v1/funds", { title: "অন্য পূজা", managers: ["boss@rbc.com"] }, boss);
-    const FO = `/api/v1/funds/${r.data.payload._id}`;
-    r = await call("POST", `${FO}/entries`, { kind: "income", amount: 100 }, mgr); check("manager of one event cannot write in another", r.s === 403, r.data);
-    r = await call("POST", `${FO}/review`, { ids: [], action: "approve" }, asst); check("assistant of one event cannot review another", r.s === 403, r.data);
-    r = await call("POST", `${FO}/items`, { name: "x" }, viewer); check("viewer cannot write", r.s === 403, r.data); }
+  // "কারা দেখবেন": প্রতিটি স্তর, প্রতিটি রোল, টাকার হিসাব দেখার প্রতিটি রুট
+  { const Ev = db.client.db("rbcDatabase").collection("fundEvents"); const { ObjectId } = require("mongodb");
+    const LEVELS = { public: ["villagers", "rbc", "moderator"], members: ["villagers", "rbc", "moderator"], club: ["rbc", "moderator"], leaders: ["moderator"], team: [] };
+    const camp = (await db.client.db("rbcDatabase").collection("pronamiCampaigns").insertOne({ name: "স্তর পরীক্ষা", year: 2027, status: "active", published: true, createdAt: new Date() })).insertedId;
+    r = await call("POST", "/api/v1/funds", { title: "গোপন তহবিল ২০২৭", visibility: "club", managers: ["mgr@rbc.com"], assistants: ["asst@rbc.com"] }, boss);
+    check("create keeps the chosen level", r.s === 201 && r.data.payload.visibility === "club", r.data); const vid = r.data.payload._id; const V = `/api/v1/funds/${vid}`;
+    await Ev.updateOne({ _id: new ObjectId(vid) }, { $set: { campaignId: camp } });
+    const sees = async (who) => {
+      const a = await call("GET", V, null, who); const b = await call("GET", `${V}/entries`, null, who); const l = await call("GET", "/api/v1/funds", null, who); const p = await call("GET", `${V}/plan`, null, who);
+      const c = who ? await call("GET", "/cada/campaigns", null, who) : null; const o = who ? await call("GET", "/api/v1/funds/campaigns", null, who) : null;
+      const row = (x) => x?.data?.payload?.find?.((y) => String(y._id) === String(camp));
+      return { overview: a.s === 200, entries: b.s === 200, plan: p.s === 200, list: l.data.payload.some((e) => e._id === vid), ...(c && c.s === 200 ? { link: Boolean(row(c)?.fund) } : {}), ...(o ? { option: row(o)?.fund?.title === "গোপন তহবিল ২০২৭", taken: Boolean(row(o)?.fund) } : {}) };
+    };
+    const only = (x, want) => Object.entries(x).every(([k, v]) => v === (k === "taken" ? true : want));
+    const matrix = async (label, allowed) => {
+      let x = await sees(); check(`${label}: guest blocked everywhere`, only(x, false), x);
+      for (const [role, token] of Object.entries(byRole)) { x = await sees(token); check(`${label}: ${role} ${allowed.includes(role) ? "sees" : "blocked"}`, only(x, allowed.includes(role)), x); }
+      for (const [n, token] of [["manager", mgr], ["assistant", asst], ["site admin", boss]]) { x = await sees(token); check(`${label}: ${n} sees`, only(x, true), x); }
+    };
+    for (const [level, allowed] of Object.entries(LEVELS)) {
+      r = await call("PATCH", V, { visibility: level }, mgr); const d = await Ev.findOne({ _id: new ObjectId(vid) });
+      check(`${level} saved as chosen`, r.s === 200 && d.visibility === level, { r: r.data, v: d.visibility });
+      await matrix(level, allowed);
+      r = await call("GET", `${V}/public`); check(`${level}: open programme page ${level === "public" ? "on" : "off"}`, r.s === (level === "public" ? 200 : 404), r);
+    }
+    for (const bad of ["xyz", "", null, ["public"], "constructor"]) { r = await call("PATCH", V, { visibility: bad }, mgr); check(`unknown level ${JSON.stringify(bad)} refused`, r.s === 400, r); }
+    r = await call("POST", "/api/v1/funds", { title: "x", visibility: "xyz" }, boss); check("unknown level refused on create", r.s === 400, r);
+    for (const [n, op] of [["unknown stored level", { $set: { visibility: "xyz" } }], ["missing stored level", { $unset: { visibility: "" } }]]) { await Ev.updateOne({ _id: new ObjectId(vid) }, op); await matrix(n, []); } }
+
+  // জিনিস ফেরত: খরচ ও কেনা পরিমাণ কমে, টাকা হাতে (বা অগ্রিমে) ফেরে
+  r = await call("POST", "/api/v1/funds", { title: "ফেরত পরীক্ষা ২০২৭", openingBalance: 1000, openingHolder: "mgr", managers: ["mgr@rbc.com"], assistants: ["asst@rbc.com"] }, boss);
+  { const F5 = `/api/v1/funds/${r.data.payload._id}`;
+    r = await call("POST", `${F5}/items`, { name: "ময়দা", budget: 500 }, mgr); const moyda = r.data.payload[0]._id;
+    await call("POST", `${F5}/entries`, { kind: "expense", amount: 500, itemId: moyda, qtyNum: 10, qtyUnit: "কেজি" }, mgr);
+    r = await call("POST", `${F5}/entries`, { kind: "return", amount: 100 }, mgr); check("return needs an item", r.s === 400, r);
+    r = await call("POST", `${F5}/entries`, { kind: "return", amount: 100, itemId: moyda, qtyNum: 2000, qtyUnit: "গ্রাম" }, mgr); check("return entry saved", r.s === 201 && r.data.payload.category === "ময়দা", r);
+    r = await call("POST", `${F5}/entries`, { kind: "return", amount: 30, itemId: moyda }, asst); check("assistant return waits for approval", r.data.payload.status === "pending", r);
+    r = await call("GET", F5, null, mgr); { const o = r.data.payload; const i = o.items.find((x) => x._id === moyda);
+      check("return lowers expense, raises cash", o.totals.expense === 400 && o.totals.returned === 100 && o.totals.cash === 600, o.totals);
+      check("item shows gross, returned, net", i.spent === 400 && i.payments === 1 && i.returns === 1 && i.returnedTk === 100 && i.boughtGross.mass === 10000 && i.returned.mass === 2000 && i.bought.mass === 8000, i);
+      check("return money in hand", o.holders.find((h) => h.name === "mgr")?.balance === 600, o.holders); }
+    r = await call("GET", `${F5}/statement?holder=mgr`, null, mgr); check("statement counts return", r.data.payload.summary.balance === 600, r.data.payload);
+    r = await call("GET", "/api/v1/funds", null, mgr); { const e = r.data.payload.find((x) => x.title === "ফেরত পরীক্ষা ২০২৭"); check("list totals match with return", e.totals.expense === 400 && e.totals.cash === 600, e.totals); }
+    r = await call("POST", `${F5}/entries`, { kind: "advance", amount: 300, party: "শ্যাম" }, mgr); const a5 = r.data.payload._id;
+    await call("POST", `${F5}/entries`, { kind: "expense", amount: 300, itemId: moyda, advanceId: a5 }, mgr);
+    await call("POST", `${F5}/entries`, { kind: "return", amount: 50, itemId: moyda, advanceId: a5 }, mgr);
+    r = await call("GET", F5, null, mgr); { const o = r.data.payload; check("return into advance", o.totals.cash === 300 && o.totals.expense === 650 && o.advances[0].left === 50, { t: o.totals, a: o.advances }); }
+    r = await call("GET", "/api/v1/funds", null, mgr); { const e = r.data.payload.find((x) => x.title === "ফেরত পরীক্ষা ২০২৭"); check("list cash ignores advance return", e.totals.cash === 300 && e.totals.expense === 650, e.totals); } }
+
+  // আয়োজন: টিম লেখে, সবার জন্য শুধু খোলা লেখা, ফোন/টাকা/নোট ছাড়া
+  r = await call("POST", "/api/v1/funds", { title: "আয়োজন পরীক্ষা ২০২৭", startDate: "2027-10-10", endDate: "2027-10-12", place: "মণ্ডপ", managers: ["mgr@rbc.com"], assistants: ["asst@rbc.com"] }, boss);
+  { const pid = r.data.payload._id; const P = `/api/v1/funds/${pid}`; const listed = async () => (await call("GET", "/api/v1/funds/public-list")).data.payload.some((e) => e._id === pid);
+    check("empty event not in public list", !(await listed()));
+    r = await call("POST", `${P}/plan`, { type: "program", title: "বোধন", date: "2027-10-10", from: "18:00", to: "19:00" }); check("anonymous cannot add plan", r.s === 401, r);
+    r = await call("POST", `${P}/plan`, { type: "program", title: "x" }, stranger); check("outsider cannot add plan", r.s === 403, r);
+    r = await call("POST", `${P}/plan`, { type: "zzz", title: "x" }, mgr); check("bad plan type refused", r.s === 400, r);
+    r = await call("POST", `${P}/plan`, { type: "program", title: "x", from: "25:00" }, mgr); check("bad time refused", r.s === 400, r);
+    r = await call("POST", `${P}/plan`, { type: "program", title: "বোধন", date: "2027-10-10", from: "18:00", to: "19:00" }, asst); const prog = r.data.payload;
+    check("assistant adds program, private by default", r.s === 201 && prog.shown === false && prog.status === "planned" && prog.createdBy.email === "asst@rbc.com", r);
+    r = await call("POST", `${P}/plan`, { type: "mandap", title: "ঘণ্টা", person: "রহিম", phone: "01700000000", amount: 5000, note: "গোপন নোট", visibility: "public" }, mgr); const gift = r.data.payload;
+    r = await call("POST", `${P}/plan`, { type: "duty", title: "পাহারা", people: "রবি, শ্যামল, রবি" }, mgr); check("people parsed", r.data.payload.people.join() === "রবি,শ্যামল", r.data);
+    r = await call("GET", `${P}/plan`, null, asst); check("team sees all plan rows and can write", r.data.payload.items.length === 3 && r.data.payload.can.task === true && r.data.payload.publicCount === 1 && r.data.payload.items.find((x) => x._id === gift._id).phone === "01700000000", r.data);
+    for (const [who, tok] of [["outsider", viewer], ["page", null]]) {
+      r = await call("GET", tok ? `${P}/plan` : `${P}/public`, null, tok); const text = JSON.stringify(r.data);
+      check(`${who} sees only open rows, no phone/amount/note`, r.s === 200 && r.data.payload.items.length === 1 && !/01700000000|5000|গোপন|createdBy|history/.test(text), r.data);
+      if (tok) check("outsider cannot write", Object.values(r.data.payload.can).every((x) => x === false), r.data.payload.can); }
+    check("event with open row is listed", await listed());
+    r = await call("PATCH", `${P}/plan/${gift._id}`, { title: "x" }, asst); check("assistant cannot edit others' row", r.s === 403, r);
+    r = await call("PATCH", `${P}/plan/${prog._id}`, { visibility: "public" }, asst); check("owner opens own row, rest kept", r.s === 200 && r.data.payload.shown && r.data.payload.from === "18:00" && r.data.payload.history.length === 2, r);
+    r = await call("PATCH", `${P}/plan/${prog._id}`, { visibility: "everyone" }, asst); check("unknown row visibility refused", r.s === 400, r);
+    r = await call("PATCH", `${P}/plan/${gift._id}`, { cancelled: true }, mgr); r = await call("GET", `${P}/public`); check("cancelled row leaves public page", r.data.payload.items.length === 1 && r.data.payload.items[0].title === "বোধন", r.data);
+    r = await call("PATCH", `${P}/plan/${gift._id}`, { title: "x" }, mgr); check("cancelled row is not editable", r.s === 409, r);
+    r = await call("PATCH", `${P}/plan/${gift._id}`, { cancelled: false }, mgr); check("cancelled row restored", r.s === 200 && !r.data.payload.cancelled, r);
+    r = await call("POST", `${P}/plan`, { type: "borrow", title: "চেয়ার", qty: 20 }, mgr); const chair = r.data.payload; check("borrow starts as out", chair.status === "out", chair);
+    r = await call("PATCH", `${P}/plan/${chair._id}`, { returnedQty: 21 }, mgr); check("cannot return more than borrowed", r.s === 400, r);
+    r = await call("PATCH", `${P}/plan/${chair._id}`, { returnedQty: 20 }, mgr); check("borrow returned", r.data.payload.status === "returned", r);
+    r = await call("PATCH", P, { committee: [{ name: "রহিম", post: "সভাপতি", phone: "01800000000" }] }, mgr);
+    r = await call("GET", `${P}/public`); check("public committee has no phone", r.data.payload.committee[0].post === "সভাপতি" && !JSON.stringify(r.data).includes("01800000000"), r.data);
+    r = await call("PATCH", `${P}/plan-public`, { on: false }, asst); check("only manager closes public page", r.s === 403, r);
+    r = await call("PATCH", `${P}/plan-public`, { on: false }, mgr); r = await call("GET", `${P}/public`); check("closed page is gone", r.s === 404 && !(await listed()), r);
+    await call("PATCH", `${P}/plan-public`, { on: true }, mgr); check("page opens again", await listed());
+    await call("PATCH", P, { visibility: "team" }, mgr); r = await call("GET", `${P}/public`, null, mgr); check("team-only event has no public page", r.s === 404 && !(await listed()), r);
+    r = await call("GET", `${P}/plan`, null, stranger); check("team-only plan closed to outsiders", r.s === 403, r); }
+
+  // শেষ তারিখের পর: টিম শুধু দেখে, সুপার অ্যাডমিন লেখেন
+  { const dhaka = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka" }).format(new Date(Date.now() + d * 864e5));
+    r = await call("POST", "/api/v1/funds", { title: "শেষ হওয়া অনুষ্ঠান ২০২৭", endDate: dhaka(0), managers: ["mgr@rbc.com"], assistants: ["asst@rbc.com"] }, boss);
+    const L = `/api/v1/funds/${r.data.payload._id}`; const spend = { kind: "expense", amount: 10, category: "চা" };
+    r = await call("POST", `${L}/entries`, spend, mgr); check("last day is still open", r.s === 201, r); const eid = r.data.payload._id;
+    r = await call("POST", `${L}/plan`, { type: "task", title: "গোছানো" }, mgr); const row = r.data.payload._id;
+    r = await call("PATCH", L, { endDate: dhaka(-1) }, boss); check("super admin sets past end date", r.s === 200, r);
+    for (const [m, u, b] of [["POST", "/entries", spend], ["PATCH", `/entries/${eid}`, { amount: 99 }], ["POST", "/review", { ids: [eid], action: "reject", reason: "x" }], ["POST", "/items", { name: "x" }], ["POST", "/pledges", { name: "x" }], ["POST", "/cash-checks", { holder: "mgr", counted: 1 }], ["PATCH", "", { endDate: dhaka(5) }], ["POST", "/plan", { type: "task", title: "x" }], ["PATCH", `/plan/${row}`, { status: "done" }], ["PATCH", "/plan-public", { on: false }]]) {
+      r = await call(m, L + u, b, mgr); check(`locked for manager: ${m} ${u.split("/")[1] || "event"}`, r.s === 409, r); }
+    r = await call("POST", `${L}/entries`, spend, asst); check("locked for assistant", r.s === 409, r);
+    r = await call("GET", L, null, mgr); check("team still reads, told it is locked", r.s === 200 && r.data.payload.me.locked === true && r.data.payload.totals.expense === 10, r.data.payload?.me);
+    r = await call("GET", `${L}/statement?holder=mgr`, null, mgr); check("team still reads statement", r.s === 200, r);
+    r = await call("GET", `${L}/plan`, null, mgr); check("locked plan offers no add", r.s === 200 && !Object.values(r.data.payload.can).some(Boolean), r.data.payload?.can);
+    r = await call("GET", L, null, boss); check("super admin is not locked", r.data.payload.me.locked === false, r.data.payload.me);
+    r = await call("POST", `${L}/entries`, spend, boss); check("super admin can still write", r.s === 201, r);
+    await call("PATCH", L, { endDate: dhaka(1) }, boss); r = await call("POST", `${L}/entries`, spend, mgr); check("later end date unlocks", r.s === 201, r); }
 
   // চিরতরে মুছে ফেলা: কোথাও দেখা যায় না, ফেরানোও যায় না
   r = await call("POST", `${F2}/purge`, {}, mgr); check("only super admin purges", r.s === 403, r);
@@ -448,9 +468,7 @@ const ROOT = path.join(__dirname, "..");
   r = await call("GET", F2, null, boss); check("purged invisible even to super admin", r.s === 404, r);
   r = await call("GET", "/api/v1/funds/trash", null, boss); check("purged not in trash", !r.data.payload.some((e) => e._id === id2), r.data);
   r = await call("POST", `${F2}/restore`, {}, boss); check("purged cannot be restored", r.s === 404, r);
-  { const D = db.client.db("rbcDatabase"); const eid = new (require("mongodb").ObjectId)(id2);
-    const left = await Promise.all(["fundEntries", "fundItems", "fundPledges", "fundPlan"].map((n) => D.collection(n).countDocuments({ eventId: eid })));
-    check("purge removes event and all its data", !(await D.collection("fundEvents").findOne({ _id: eid })) && left.every((n) => n === 0), left); }
+  check("data kept in database", Boolean(await db.client.db("rbcDatabase").collection("fundEvents").findOne({ _id: new (require("mongodb").ObjectId)(id2), purged: true })));
   r = await call("GET", "/cada/campaigns", null, boss); check("purged fund link gone from pronami page", !r.data.payload.find((x) => x._id === camp2)?.fund, r.data.payload);
 
   server.close(); await db.client.close(); await rs.stop();

@@ -10,6 +10,7 @@ const sendDailyEveningWishNotification = require("../../Controller/Notification/
 const VerifyToken = require("../../../Middleware/verifyToken");
 const requireRole = require("../../../Middleware/requireRole");
 const cronAuth = require("../../../Middleware/cronAuth");
+const optionalAuth = require("../../../Middleware/optionalAuth");
 const { writeLimiter } = require("../../../Middleware/security");
 const { ACCESS } = require("../../lib/roles");
 
@@ -18,7 +19,7 @@ const notificaionRoute = express.Router();
 // Device tokens are private: only admins can read the list.
 notificaionRoute.get("/device/token", requireRole(ACCESS.admin), notificationGetController);
 // Apps register their push token right after install, before login.
-notificaionRoute.post("/notification", writeLimiter, notificationPostController);
+notificaionRoute.post("/notification", writeLimiter, optionalAuth, notificationPostController);
 notificaionRoute.post("/chat/notification", VerifyToken, writeLimiter, chatNotificationController);
 
 // Scheduled jobs (called by the cron service with CRON_SECRET).

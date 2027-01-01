@@ -127,11 +127,12 @@ const listCampaigns = async (req, res, next) => {
     const list = await pronamiCampaigns.find(filter).sort({ year: -1, createdAt: -1 }).toArray();
     const s = await stats(list.map((c) => c._id));
     const empty = { count: 0, fixed: 0, paid: 0, remaining: 0, cleared: 0 };
-    // যে তহবিলের সাথে তালিকাটি যুক্ত (লুকানো/মুছে ফেলা নয় এবং সবার দেখার মতো), তার লিংক: প্রণামী পাতা থেকে পুরো আয়-ব্যয় দেখা যায়
+    // যে তহবিলের সাথে তালিকাটি যুক্ত (লুকানো/মুছে ফেলা নয় এবং এই মানুষটির দেখার অনুমতি আছে), তার লিংক: প্রণামী পাতা থেকে পুরো আয়-ব্যয় দেখা যায়
+    const { canView } = require("../../modules/funds/controller");
     const funds = list.length
-      ? await client.db("rbcDatabase").collection("fundEvents")
-          .find({ campaignId: { $in: list.map((c) => c._id) }, deleted: { $ne: true }, hidden: { $ne: true }, purged: { $ne: true }, visibility: { $in: ["public", "members"] } }, { projection: { title: 1, campaignId: 1 } })
-          .toArray()
+      ? (await client.db("rbcDatabase").collection("fundEvents")
+          .find({ campaignId: { $in: list.map((c) => c._id) }, deleted: { $ne: true }, hidden: { $ne: true }, purged: { $ne: true } }, { projection: { title: 1, campaignId: 1, visibility: 1, managers: 1, assistants: 1 } })
+          .toArray()).filter((e) => canView(e, req.user))
       : [];
     return handleSuccess(res, {
       message: "প্রণামীর তালিকাসমূহ",

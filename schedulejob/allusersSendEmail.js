@@ -1,5 +1,4 @@
 const nodemailer = require("nodemailer");
-const smtpTransport = require("nodemailer-smtp-transport");
 const { userEmail, smtpPasswordLatest } = require("../src/secret");
 const { authUser } = require("../src/Dbconfig/DatabaseConfig");
 
@@ -31,16 +30,14 @@ const MonthCadaDueSms = async (req, res) => {
       //   return;
       // }
       //Send Schedule SMS
-      const transporter = nodemailer.createTransport(
-        smtpTransport({
+      const transporter = nodemailer.createTransport({
           service: "gmail",
           host: "smtp.gmail.com",
           auth: {
             user: `${userEmail}`,
             pass: `${smtpPasswordLatest}`,
           },
-        }),
-      );
+        });
 
       const mailOptions = {
         from: `${userEmail}`,

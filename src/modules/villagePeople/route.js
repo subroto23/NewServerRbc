@@ -5,6 +5,8 @@ const requireRole = require("../../../Middleware/requireRole");
 const validateObjectId = require("../../../Middleware/validateObjectId");
 const { ACCESS } = require("../../lib/roles");
 const VerifyToken = requireRole(ACCESS.members);
+// মোছা: শুধু অ্যাডমিন (বা যাঁকে মোছার অনুমতি দেওয়া আছে), ওয়েবসাইটের মেনুর মতোই
+const canDelete = requireRole(ACCESS.admin);
 
 // router.param applies to every route below
 const {
@@ -66,7 +68,7 @@ villagePeopleRoute.put(
 
 villagePeopleRoute.delete(
   "/:id",
-  VerifyToken,
+  canDelete,
   deleteVillagePersonController
 );
 

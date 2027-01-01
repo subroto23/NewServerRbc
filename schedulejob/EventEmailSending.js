@@ -1,20 +1,17 @@
 const nodemailer = require("nodemailer");
-const smtpTransport = require("nodemailer-smtp-transport");
 const { userEmail, smtpPasswordLatest } = require("../src/secret");
 
 const EventsSendSms = async (req, res) => {
   const data = req.body;
   //Send Schedule SMS
-  const transporter = nodemailer.createTransport(
-    smtpTransport({
+  const transporter = nodemailer.createTransport({
       service: "gmail",
       host: "smtp.gmail.com",
       auth: {
         user: `${userEmail}`,
         pass: `${smtpPasswordLatest}`,
       },
-    }),
-  );
+    });
   const mailOptions = {
     from: `${userEmail}`,
     to: `${data?.email}`,

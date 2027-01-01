@@ -1,5 +1,6 @@
 const express = require("express");
 const c = require("./controller");
+const plan = require("./plan");
 const VerifyToken = require("../../../Middleware/verifyToken");
 const requireRole = require("../../../Middleware/requireRole");
 const { writeLimiter } = require("../../../Middleware/security");
@@ -31,8 +32,8 @@ funds.patch("/catalog-group", signedIn, writeLimiter, c.catalogGroup);
 funds.patch("/catalog/:cid", signedIn, writeLimiter, c.catalogEdit);
 funds.delete("/catalog/:cid", signedIn, writeLimiter, c.catalogRemove);
 funds.get("/people", signedIn, c.findPeople);
-// সবার জন্য খোলা কর্মসূচির তালিকা ("/:id"-এর আগে)
-funds.get("/public-list", require("./plan").publicList);
+// লগইন ছাড়া: যেসব অনুষ্ঠানের কর্মসূচি বা কমিটি খোলা
+funds.get("/public-list", plan.publicList);
 // সুপার অ্যাডমিন: লুকানো, মুছে ফেলা, ফিরিয়ে আনা
 funds.get("/trash", signedIn, c.trashEvents);
 funds.get("/:id", optionalAuth, c.overview);
@@ -52,6 +53,13 @@ funds.post("/:id/review", signedIn, writeLimiter, c.review);
 funds.get("/:id/statement", signedIn, c.statement);
 funds.post("/:id/cash-checks", signedIn, writeLimiter, c.cashCheck);
 
+// আয়োজন: কর্মসূচি, দায়িত্ব, কাজ, দান, সেবা, ধার; আর লগইন ছাড়া দেখার খোলা পাতা
+funds.get("/:id/public", plan.publicPage);
+funds.get("/:id/plan", optionalAuth, plan.listPlan);
+funds.post("/:id/plan", signedIn, writeLimiter, plan.createPlan);
+funds.patch("/:id/plan/:rid", signedIn, writeLimiter, plan.updatePlan);
+funds.patch("/:id/plan-public", signedIn, writeLimiter, plan.setPublic);
+
 funds.post("/:id/items", signedIn, writeLimiter, c.createItem);
 funds.patch("/:id/items/:iid", signedIn, writeLimiter, c.updateItem);
 funds.delete("/:id/items/:iid", signedIn, writeLimiter, c.removeItem);
@@ -67,14 +75,5 @@ funds.post("/:id/pronami", signedIn, writeLimiter, c.linkPronami);
 funds.patch("/:id/pronami", signedIn, writeLimiter, c.pronamiShow);
 funds.delete("/:id/pronami", signedIn, writeLimiter, c.unlinkPronami);
 funds.delete("/:id/pledges/:pid", signedIn, writeLimiter, c.removePledge);
-
-// আয়োজন: কর্মসূচি, দায়িত্ব, কাজ, দান সামগ্রী, সেবা, মণ্ডপে দান, ধার আনা মালামাল
-const plan = require("./plan");
-funds.get("/:id/plan", signedIn, plan.list);
-funds.post("/:id/plan", signedIn, writeLimiter, plan.create);
-funds.patch("/:id/plan/:rid", signedIn, writeLimiter, plan.update);
-funds.patch("/:id/plan-public", signedIn, writeLimiter, plan.setPublic);
-// সবার জন্য খোলা পাতা (লগইন লাগে না; ম্যানেজার চালু করলে)
-funds.get("/:id/public", plan.publicPage);
 
 module.exports = funds;

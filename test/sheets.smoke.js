@@ -169,6 +169,13 @@ const fake = http.createServer((req, res) => {
   await call("POST", `${F}/entries`, { kind: "settle", amount: 400, party: "মা স্টোর", holder: "বাদল" }, boss);
   await call("POST", `${F}/cash-checks`, { holder: "বাদল", counted: 0, note: "পরীক্ষা" }, boss);
   await call("PATCH", "/cada/campaigns/" + camp, { published: true }, boss);
+  // "শুধু ক্লাবের সদস্য" তহবিল: ব্যাকআপ থেকে পড়ার সময়ও একই নিয়ম
+  const clubFund = (await call("POST", "/api/v1/funds", { title: "ক্লাবের গোপন তহবিল", visibility: "club" }, boss)).data.payload._id;
+  const byRole = {};
+  for (const role of ["villagers", "rbc"]) {
+    byRole[role] = (await call("POST", "/api/auth/create", {}, `${role}@rbc.com`)).data;
+    await db.authUser.updateOne({ email: `${role}@rbc.com` }, { $set: { role } });
+  }
   st = await settle();
   const live = (await call("GET", F, null, boss)).data.payload;
   const liveList = (await call("GET", "/api/v1/funds", null, boss)).data.payload;
@@ -189,6 +196,10 @@ const fake = http.createServer((req, res) => {
   r = await call("GET", `${F}/statement?holder=${encodeURIComponent("বাদল")}`, null, user); check("db down: statement permission still applies", r.s === 403, r.s);
   r = await call("GET", "/api/v1/funds", null, boss);
   check("db down: fund list same", r.s === 200 && JSON.stringify(r.data.payload.map((e) => [e._id, e.totals])) === JSON.stringify(liveList.map((e) => [e._id, e.totals])), r.data);
+  for (const [name, token, ok] of [["guest", undefined, false], ["villager", byRole.villagers, false], ["club member", byRole.rbc, true]]) {
+    const one = await call("GET", `/api/v1/funds/${clubFund}`, null, token); const all = await call("GET", "/api/v1/funds", null, token);
+    check(`db down: club-only fund ${ok ? "open to" : "closed to"} ${name}`, (one.s === 200) === ok && all.s === 200 && all.data.payload.some((e) => e._id === clubFund) === ok, { one: one.s, all: all.data });
+  }
   r = await call("GET", `/cada/details?campaign=${camp}`, null, boss);
   check("db down: pronami list same", r.s === 200 && JSON.stringify(r.data.payload.map((x) => [x.name, x.fixedTk, x.paidTk])) === JSON.stringify(liveCadas.map((x) => [x.name, x.fixedTk, x.paidTk])), r.data);
   r = await call("GET", `/cada/details?campaign=${camp}`, null, user); check("db down: permissions still apply", r.s === 403, r.s);

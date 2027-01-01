@@ -110,6 +110,7 @@ async function ensureIndexes() {
     client.db("rbcDatabase").collection("fundEntries").createIndex({ eventId: 1, itemId: 1 }),
     client.db("rbcDatabase").collection("fundItems").createIndex({ eventId: 1, order: 1 }),
     client.db("rbcDatabase").collection("fundPledges").createIndex({ eventId: 1, name: 1 }),
+    client.db("rbcDatabase").collection("fundPlans").createIndex({ eventId: 1, date: 1 }),
     client.db("rbcDatabase").collection("fundEvents").createIndex({ campaignId: 1 }),
   ]);
 }

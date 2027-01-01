@@ -1,5 +1,6 @@
 const { defaultNotificationImage } = require("../../secret");
 const admin = require("../../lib/firebaseAdmin");
+const { APP_CHANNEL } = require("../../lib/push");
 
 const sendChatNotification = async ({
   title = "ক্লাব অ্যাপে ম্যাসেজ করেছেন",
@@ -15,7 +16,7 @@ const sendChatNotification = async ({
       topic: room,
 
       notification: {
-        title: `${senderName} তোমাকে এসএমএস করেছে` || title || "Chat",
+        title: senderName ? `${senderName} তোমাকে এসএমএস করেছে` : title,
         body: message,
       },
 
@@ -32,10 +33,8 @@ const sendChatNotification = async ({
         priority: "high",
         notification: {
           sound: "default",
-          channelId: "default",
-          icon: "https://i.postimg.cc/02PhhR1Z/Notification-App-Logo-(96-x-96-px)-(72-x-72-px).png", // 72x72 আইকন
-          imageUrl:
-            "https://i.postimg.cc/PJz9NKYQ/Notification-App-Logo-(96-x-96-px).png" || imageLink ,
+          channelId: APP_CHANNEL,
+          ...(imageLink ? { imageUrl: imageLink } : {}),
         },
       },
 

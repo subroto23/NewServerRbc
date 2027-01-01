@@ -1,6 +1,7 @@
 const { defaultNotificationImage } = require("../../secret");
-const { notification, villagePeople } = require("../../Dbconfig/DatabaseConfig");
+const { villagePeople } = require("../../Dbconfig/DatabaseConfig");
 const sendPushNotification = require("./pushNotification");
+const { dhakaDay } = require("../../lib/dhaka");
 
 const banglaMonths = {
   January: "জানুয়ারি",
@@ -28,7 +29,7 @@ const banglaWeekDays = {
 };
 
 const calculateAge = (birthDate) => {
-  const today = new Date();
+  const today = new Date(`${dhakaDay()}T12:00:00Z`);
   const birth = new Date(birthDate);
   let age = today.getFullYear() - birth.getFullYear();
   const monthDiff = today.getMonth() - birth.getMonth();
@@ -103,17 +104,8 @@ const checkBirthdayAndDeathAnniversary = async (req, res) => {
   try {
     const allPeople = await villagePeople.find({}).toArray();
     
-    if (!allPeople || allPeople.length === 0) {
-      console.log("No people found in villagePeople collection");
-      return {
-        success: true,
-        message: "No people found in database",
-        birthdayList: [],
-        deathAnniversaryList: []
-      };
-    }
-    
-    const today = new Date();
+    // বাংলাদেশের আজ; সার্ভারের ঘড়ি UTC
+    const today = new Date(`${dhakaDay()}T12:00:00Z`);
     const todayMonthDay = getMonthDay(today);
     
     const banglaDate = today.toLocaleDateString("bn-BD", {

@@ -4,9 +4,8 @@ const createHttpError = require("http-errors");
 const crypto = require("crypto");
 const { GridFSBucket, ObjectId } = require("mongodb");
 const { client } = require("../../Dbconfig/DatabaseConfig");
-const requireRole = require("../../../Middleware/requireRole");
+const VerifyToken = require("../../../Middleware/verifyToken");
 const { writeLimiter } = require("../../../Middleware/security");
-const { ACCESS } = require("../../lib/roles");
 
 const uploadRoute = express.Router();
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -70,7 +69,7 @@ const saveToGridFs = (buffer, type, user) =>
 uploadRoute.post(
   "/image",
   express.json({ limit: "12mb" }),
-  requireRole(ACCESS.contributors),
+  VerifyToken, // অ্যাপে সব সদস্য ছবিসহ পোস্ট দিতে পারেন
   writeLimiter,
   async (req, res, next) => {
     try {

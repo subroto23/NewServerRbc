@@ -1,5 +1,6 @@
 const express = require("express");
 const c = require("./controller");
+const plan = require("./plan");
 const VerifyToken = require("../../../Middleware/verifyToken");
 const requireRole = require("../../../Middleware/requireRole");
 const { writeLimiter } = require("../../../Middleware/security");
@@ -31,6 +32,8 @@ funds.patch("/catalog-group", signedIn, writeLimiter, c.catalogGroup);
 funds.patch("/catalog/:cid", signedIn, writeLimiter, c.catalogEdit);
 funds.delete("/catalog/:cid", signedIn, writeLimiter, c.catalogRemove);
 funds.get("/people", signedIn, c.findPeople);
+// লগইন ছাড়া: যেসব অনুষ্ঠানের কর্মসূচি বা কমিটি খোলা
+funds.get("/public-list", plan.publicList);
 // সুপার অ্যাডমিন: লুকানো, মুছে ফেলা, ফিরিয়ে আনা
 funds.get("/trash", signedIn, c.trashEvents);
 funds.get("/:id", optionalAuth, c.overview);
@@ -49,6 +52,13 @@ funds.post("/:id/review", signedIn, writeLimiter, c.review);
 // একজনের হাতের টাকার বিবরণী (ম্যানেজার সবারটা, সহকারী নিজেরটা) ও ক্যাশ মেলানো (ম্যানেজার)
 funds.get("/:id/statement", signedIn, c.statement);
 funds.post("/:id/cash-checks", signedIn, writeLimiter, c.cashCheck);
+
+// আয়োজন: কর্মসূচি, দায়িত্ব, কাজ, দান, সেবা, ধার; আর লগইন ছাড়া দেখার খোলা পাতা
+funds.get("/:id/public", plan.publicPage);
+funds.get("/:id/plan", optionalAuth, plan.listPlan);
+funds.post("/:id/plan", signedIn, writeLimiter, plan.createPlan);
+funds.patch("/:id/plan/:rid", signedIn, writeLimiter, plan.updatePlan);
+funds.patch("/:id/plan-public", signedIn, writeLimiter, plan.setPublic);
 
 funds.post("/:id/items", signedIn, writeLimiter, c.createItem);
 funds.patch("/:id/items/:iid", signedIn, writeLimiter, c.updateItem);

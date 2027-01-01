@@ -15,6 +15,8 @@ const AuthRouter = express.Router();
 AuthRouter.param("id", validateObjectId);
 
 AuthRouter.post("/auth/create", authLimiter, UserAuthPostController);
+// অ্যাপের ভেতরের ওয়েব পাতায় একই লগইন
+AuthRouter.post("/auth/web-session", authLimiter, require("../../Controller/UserAuth/webSessionController"));
 AuthRouter.get("/auth/single/user", VerifyToken, singleUsergetController);
 AuthRouter.get("/auth/username/check", VerifyToken, require("../../Controller/UserAuth/usernameController").checkUsername);
 AuthRouter.patch("/auth/username", VerifyToken, require("../../Controller/UserAuth/usernameController").setUsername);

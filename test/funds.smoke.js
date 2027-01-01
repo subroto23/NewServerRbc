@@ -351,6 +351,61 @@ const ROOT = path.join(__dirname, "..");
     r = await call("GET", F4); check("public does not see cash checks", r.s === 200 && r.data.payload.cashChecks === undefined, r.data.payload.cashChecks);
     r = await call("GET", `${F4}/statement?holder=mgr`, null, mgr); check("statement shows its checks", r.data.payload.checks?.[0]?.counted === 1250, r.data.payload.checks); }
 
+  // জিনিস ফেরত: খরচ ও কেনা পরিমাণ কমে, টাকা হাতে (বা অগ্রিমে) ফেরে
+  r = await call("POST", "/api/v1/funds", { title: "ফেরত পরীক্ষা ২০২৭", openingBalance: 1000, openingHolder: "mgr", managers: ["mgr@rbc.com"], assistants: ["asst@rbc.com"] }, boss);
+  { const F5 = `/api/v1/funds/${r.data.payload._id}`;
+    r = await call("POST", `${F5}/items`, { name: "ময়দা", budget: 500 }, mgr); const moyda = r.data.payload[0]._id;
+    await call("POST", `${F5}/entries`, { kind: "expense", amount: 500, itemId: moyda, qtyNum: 10, qtyUnit: "কেজি" }, mgr);
+    r = await call("POST", `${F5}/entries`, { kind: "return", amount: 100 }, mgr); check("return needs an item", r.s === 400, r);
+    r = await call("POST", `${F5}/entries`, { kind: "return", amount: 100, itemId: moyda, qtyNum: 2000, qtyUnit: "গ্রাম" }, mgr); check("return entry saved", r.s === 201 && r.data.payload.category === "ময়দা", r);
+    r = await call("POST", `${F5}/entries`, { kind: "return", amount: 30, itemId: moyda }, asst); check("assistant return waits for approval", r.data.payload.status === "pending", r);
+    r = await call("GET", F5, null, mgr); { const o = r.data.payload; const i = o.items.find((x) => x._id === moyda);
+      check("return lowers expense, raises cash", o.totals.expense === 400 && o.totals.returned === 100 && o.totals.cash === 600, o.totals);
+      check("item shows gross, returned, net", i.spent === 400 && i.payments === 1 && i.returns === 1 && i.returnedTk === 100 && i.boughtGross.mass === 10000 && i.returned.mass === 2000 && i.bought.mass === 8000, i);
+      check("return money in hand", o.holders.find((h) => h.name === "mgr")?.balance === 600, o.holders); }
+    r = await call("GET", `${F5}/statement?holder=mgr`, null, mgr); check("statement counts return", r.data.payload.summary.balance === 600, r.data.payload);
+    r = await call("GET", "/api/v1/funds", null, mgr); { const e = r.data.payload.find((x) => x.title === "ফেরত পরীক্ষা ২০২৭"); check("list totals match with return", e.totals.expense === 400 && e.totals.cash === 600, e.totals); }
+    r = await call("POST", `${F5}/entries`, { kind: "advance", amount: 300, party: "শ্যাম" }, mgr); const a5 = r.data.payload._id;
+    await call("POST", `${F5}/entries`, { kind: "expense", amount: 300, itemId: moyda, advanceId: a5 }, mgr);
+    await call("POST", `${F5}/entries`, { kind: "return", amount: 50, itemId: moyda, advanceId: a5 }, mgr);
+    r = await call("GET", F5, null, mgr); { const o = r.data.payload; check("return into advance", o.totals.cash === 300 && o.totals.expense === 650 && o.advances[0].left === 50, { t: o.totals, a: o.advances }); }
+    r = await call("GET", "/api/v1/funds", null, mgr); { const e = r.data.payload.find((x) => x.title === "ফেরত পরীক্ষা ২০২৭"); check("list cash ignores advance return", e.totals.cash === 300 && e.totals.expense === 650, e.totals); } }
+
+  // আয়োজন: টিম লেখে, সবার জন্য শুধু খোলা লেখা, ফোন/টাকা/নোট ছাড়া
+  r = await call("POST", "/api/v1/funds", { title: "আয়োজন পরীক্ষা ২০২৭", startDate: "2027-10-10", endDate: "2027-10-12", place: "মণ্ডপ", managers: ["mgr@rbc.com"], assistants: ["asst@rbc.com"] }, boss);
+  { const pid = r.data.payload._id; const P = `/api/v1/funds/${pid}`; const listed = async () => (await call("GET", "/api/v1/funds/public-list")).data.payload.some((e) => e._id === pid);
+    check("empty event not in public list", !(await listed()));
+    r = await call("POST", `${P}/plan`, { type: "program", title: "বোধন", date: "2027-10-10", from: "18:00", to: "19:00" }); check("anonymous cannot add plan", r.s === 401, r);
+    r = await call("POST", `${P}/plan`, { type: "program", title: "x" }, stranger); check("outsider cannot add plan", r.s === 403, r);
+    r = await call("POST", `${P}/plan`, { type: "zzz", title: "x" }, mgr); check("bad plan type refused", r.s === 400, r);
+    r = await call("POST", `${P}/plan`, { type: "program", title: "x", from: "25:00" }, mgr); check("bad time refused", r.s === 400, r);
+    r = await call("POST", `${P}/plan`, { type: "program", title: "বোধন", date: "2027-10-10", from: "18:00", to: "19:00" }, asst); const prog = r.data.payload;
+    check("assistant adds program, private by default", r.s === 201 && prog.shown === false && prog.status === "planned" && prog.createdBy.email === "asst@rbc.com", r);
+    r = await call("POST", `${P}/plan`, { type: "mandap", title: "ঘণ্টা", person: "রহিম", phone: "01700000000", amount: 5000, note: "গোপন নোট", visibility: "public" }, mgr); const gift = r.data.payload;
+    r = await call("POST", `${P}/plan`, { type: "duty", title: "পাহারা", people: "রবি, শ্যামল, রবি" }, mgr); check("people parsed", r.data.payload.people.join() === "রবি,শ্যামল", r.data);
+    r = await call("GET", `${P}/plan`, null, asst); check("team sees all plan rows and can write", r.data.payload.items.length === 3 && r.data.payload.can.task === true && r.data.payload.publicCount === 1 && r.data.payload.items.find((x) => x._id === gift._id).phone === "01700000000", r.data);
+    for (const [who, tok] of [["outsider", stranger], ["page", null]]) {
+      r = await call("GET", tok ? `${P}/plan` : `${P}/public`, null, tok); const text = JSON.stringify(r.data);
+      check(`${who} sees only open rows, no phone/amount/note`, r.s === 200 && r.data.payload.items.length === 1 && !/01700000000|5000|গোপন|createdBy|history/.test(text), r.data);
+      if (tok) check("outsider cannot write", Object.values(r.data.payload.can).every((x) => x === false), r.data.payload.can); }
+    check("event with open row is listed", await listed());
+    r = await call("PATCH", `${P}/plan/${gift._id}`, { title: "x" }, asst); check("assistant cannot edit others' row", r.s === 403, r);
+    r = await call("PATCH", `${P}/plan/${prog._id}`, { visibility: "public" }, asst); check("owner opens own row, rest kept", r.s === 200 && r.data.payload.shown && r.data.payload.from === "18:00" && r.data.payload.history.length === 2, r);
+    r = await call("PATCH", `${P}/plan/${prog._id}`, { visibility: "everyone" }, asst); check("unknown row visibility refused", r.s === 400, r);
+    r = await call("PATCH", `${P}/plan/${gift._id}`, { cancelled: true }, mgr); r = await call("GET", `${P}/public`); check("cancelled row leaves public page", r.data.payload.items.length === 1 && r.data.payload.items[0].title === "বোধন", r.data);
+    r = await call("PATCH", `${P}/plan/${gift._id}`, { title: "x" }, mgr); check("cancelled row is not editable", r.s === 409, r);
+    r = await call("PATCH", `${P}/plan/${gift._id}`, { cancelled: false }, mgr); check("cancelled row restored", r.s === 200 && !r.data.payload.cancelled, r);
+    r = await call("POST", `${P}/plan`, { type: "borrow", title: "চেয়ার", qty: 20 }, mgr); const chair = r.data.payload; check("borrow starts as out", chair.status === "out", chair);
+    r = await call("PATCH", `${P}/plan/${chair._id}`, { returnedQty: 21 }, mgr); check("cannot return more than borrowed", r.s === 400, r);
+    r = await call("PATCH", `${P}/plan/${chair._id}`, { returnedQty: 20 }, mgr); check("borrow returned", r.data.payload.status === "returned", r);
+    r = await call("PATCH", P, { committee: [{ name: "রহিম", post: "সভাপতি", phone: "01800000000" }] }, mgr);
+    r = await call("GET", `${P}/public`); check("public committee has no phone", r.data.payload.committee[0].post === "সভাপতি" && !JSON.stringify(r.data).includes("01800000000"), r.data);
+    r = await call("PATCH", `${P}/plan-public`, { on: false }, asst); check("only manager closes public page", r.s === 403, r);
+    r = await call("PATCH", `${P}/plan-public`, { on: false }, mgr); r = await call("GET", `${P}/public`); check("closed page is gone", r.s === 404 && !(await listed()), r);
+    await call("PATCH", `${P}/plan-public`, { on: true }, mgr); check("page opens again", await listed());
+    await call("PATCH", P, { visibility: "team" }, mgr); r = await call("GET", `${P}/public`, null, mgr); check("team-only event has no public page", r.s === 404 && !(await listed()), r);
+    r = await call("GET", `${P}/plan`, null, stranger); check("team-only plan closed to outsiders", r.s === 403, r); }
+
   // চিরতরে মুছে ফেলা: কোথাও দেখা যায় না, ফেরানোও যায় না
   r = await call("POST", `${F2}/purge`, {}, mgr); check("only super admin purges", r.s === 403, r);
   r = await call("POST", `${F2}/purge`, {}, boss); check("super admin purges event", r.s === 200, r);

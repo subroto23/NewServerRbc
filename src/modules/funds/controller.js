@@ -12,6 +12,8 @@
  *     out     তহবিল থেকে অন্যত্র পাঠানো (যেমন ক্লাবের তহবিলে), খরচ হিসেবে ধরা হয় না
  *     credit  দোকান থেকে বাকিতে কেনা: খরচ হিসেবে ধরা হয়, কিন্তু কারো হাত থেকে এখন টাকা যায় না; দোকানের বাকিতে যোগ হয়
  *     settle  দোকানের বাকি শোধ: যাঁর হাত থেকে দিলেন তাঁর হাতের টাকা কমে; নতুন খরচ নয় (খরচ বাকিতে কেনার দিনই ধরা হয়েছে)
+ *     return  কেনা জিনিস দোকানে ফেরত দিয়ে টাকা পাওয়া: খরচ ও কেনা পরিমাণ থেকে বাদ যায়, টাকা যিনি পেলেন তাঁর হাতে আসে
+ *             (advanceId থাকলে টাকা সেই অগ্রিমে ফেরে, তহবিলের কারো হাতে নয়)
  *   সহকারীর এন্ট্রি "অপেক্ষমাণ" থাকে, ম্যানেজার অনুমোদন দিলে হিসাবে আসে। ম্যানেজারের নিজের এন্ট্রি সরাসরি অনুমোদিত।
  * - সবাই (লগইন ছাড়াও, ইভেন্ট "public" হলে) শুধু অনুমোদিত হিসাব দেখেন; টিম সব দেখে।
  */
@@ -34,7 +36,7 @@ const Accounts = db.collection("auth");
 const { normalize: normUser } = require("../../lib/username");
 const { RULES: UNIT_RULES, guessUnit } = require("./units");
 
-const KINDS = ["income", "expense", "advance", "refund", "out", "handover", "credit", "settle"];
+const KINDS = ["income", "expense", "advance", "refund", "out", "handover", "credit", "settle", "return"];
 /** দোকানের নাম মেলানোর চাবি: বাড়তি ফাঁকা ও ছোট-বড় হাতের অক্ষর বাদ */
 const shopKey = (v) => String(v || "").replace(/\s+/g, " ").trim().toLowerCase();
 // পরিমাণের একক: ওজন গ্রামে, তরল মিলিলিটারে যোগ হয় (১ কেজি + ৫০০ গ্রাম = ১.৫ কেজি)
@@ -149,6 +151,8 @@ const LABELS = {
   kind: "ধরন", amount: "পরিমাণ", date: "তারিখ", party: "নাম/পক্ষ", note: "নোট", method: "মাধ্যম", receipt: "রশিদ", source: "আয়ের উৎস",
   sourceLabel: "উৎসের নাম", via: "কার মাধ্যমে আনা", holder: "টাকা কার হাতে", toHolder: "যাঁর হাতে দেওয়া হলো", qtyNum: "পরিমাণ", qtyUnit: "একক", openingHolder: "শুরুর টাকা কার কাছে", campaignId: "প্রণামীর তালিকা", itemId: "খাত", category: "খাত", pledgeId: "ধার্য চাঁদা", advanceId: "অগ্রিম", qty: "পরিমাণ (জিনিস)",
   name: "নাম", group: "দল", unit: "একক", unitPrice: "একক দাম", budget: "বাজেট", done: "সম্পন্ন", phone: "ফোন", rejectReason: "বাতিলের কারণ",
+  // আয়োজন (plan.js)
+  person: "নাম", people: "যাঁরা", from: "শুরু", to: "শেষ", headcount: "কতজন", returnedQty: "ফেরত দেওয়া", purpose: "উদ্দেশ্য", cancelled: "বাতিল", planPublic: "কর্মসূচির খোলা পাতা",
 };
 const show = (v) => {
   if (v === null || v === undefined || v === "") return "";
@@ -170,7 +174,7 @@ const safeHistory = (h, me) => (Array.isArray(h) ? h : []).map((x) => (me.member
 // ---------- হিসাব ----------
 /** অনুমোদিত এন্ট্রি থেকে পুরো ইভেন্টের হিসাব। */
 const computeTotals = (event, entries, items, pledges) => {
-  const t = { opening: Number(event.openingBalance) || 0, income: 0, expense: 0, advanceGiven: 0, refund: 0, out: 0, cashOut: 0, credit: 0, settled: 0 };
+  const t = { opening: Number(event.openingBalance) || 0, income: 0, expense: 0, advanceGiven: 0, refund: 0, out: 0, cashOut: 0, credit: 0, settled: 0, returned: 0 };
   const bySource = {};
   const byCategory = {};
   const shops = {};
@@ -179,6 +183,12 @@ const computeTotals = (event, entries, items, pledges) => {
     return (shops[k] ||= { name: String(name || "").replace(/\s+/g, " ").trim() || "নাম নেই", credit: 0, paid: 0, count: 0, last: "", by: [] });
   };
   const byItem = {};
+  const itemSum = (key) => (byItem[key] ||= { spent: 0, count: 0, qty: {}, returns: 0, returnedTk: 0, returned: {} });
+  const addQty = (sum, e) => {
+    if (!e.qtyNum) return;
+    const [fam, mul] = UNITS[e.qtyUnit] || [e.qtyUnit || "একক", 1];
+    sum[fam] = (sum[fam] || 0) + e.qtyNum * mul;
+  };
   const byPledge = {};
   const adv = {};
   const daily = {};
@@ -196,11 +206,11 @@ const computeTotals = (event, entries, items, pledges) => {
       hand(e.toHolder).taken += a;
       continue;
     }
-    if (e.kind === "income" || e.kind === "refund") {
+    if (e.kind === "income" || e.kind === "refund" || (e.kind === "return" && !e.advanceId)) {
       hand(e.holder).in += a;
       hand(e.holder).received += a;
-    } else if (e.kind === "credit") {
-      // বাকিতে কেনা: এখন কারো হাত থেকে টাকা যায়নি
+    } else if (e.kind === "credit" || e.kind === "return") {
+      // বাকিতে কেনা, বা অগ্রিমের কেনা জিনিস ফেরত: তহবিলের কারো হাতের টাকা বদলায়নি
     } else if (!(e.kind === "expense" && e.advanceId)) {
       hand(e.holder).out += a;
       hand(e.holder).spent += a;
@@ -227,17 +237,28 @@ const computeTotals = (event, entries, items, pledges) => {
         if (via && !sh.by.includes(via)) sh.by.push(via);
       }
       const key = e.itemId ? String(e.itemId) : "none";
-      const bi = (byItem[key] ||= { spent: 0, count: 0, qty: {} });
+      const bi = itemSum(key);
       bi.spent += a;
       bi.count += 1;
-      if (e.qtyNum) {
-        const [fam, mul] = UNITS[e.qtyUnit] || [e.qtyUnit || "একক", 1];
-        bi.qty[fam] = (bi.qty[fam] || 0) + e.qtyNum * mul;
-      }
+      addQty(bi.qty, e);
       if (e.kind === "credit") {
         // নগদ যায় শোধের দিন
       } else if (e.advanceId) (adv[e.advanceId] ||= { spent: 0, refund: 0 }).spent += a;
       else t.cashOut += a;
+    } else if (e.kind === "return") {
+      // জিনিস ফেরত: খরচ কমে; টাকা ফেরে হাতে, অথবা যে অগ্রিম থেকে কেনা হয়েছিল তাতে
+      t.expense -= a;
+      t.returned += a;
+      d.expense -= a;
+      const cat = e.category || "অন্যান্য";
+      byCategory[cat] = (byCategory[cat] || 0) - a;
+      const bi = itemSum(e.itemId ? String(e.itemId) : "none");
+      bi.spent -= a;
+      bi.returns += 1;
+      bi.returnedTk += a;
+      addQty(bi.returned, e);
+      if (e.advanceId) (adv[e.advanceId] ||= { spent: 0, refund: 0 }).spent -= a;
+      else t.cashOut -= a;
     } else if (e.kind === "advance") {
       t.advanceGiven += a;
       t.cashOut += a;
@@ -270,9 +291,12 @@ const computeTotals = (event, entries, items, pledges) => {
   t.advanceOwed = advances.reduce((x, a) => x + Math.max(0, -a.left), 0);
 
   const itemRows = items.map((i) => {
-    const u = byItem[String(i._id)] || { spent: 0, count: 0, qty: {} };
+    const u = byItem[String(i._id)] || { spent: 0, count: 0, qty: {}, returns: 0, returnedTk: 0, returned: {} };
+    // bought = হাতে থাকা নিট পরিমাণ, boughtGross = মোট কেনা
+    const net = { ...u.qty };
+    for (const [fam, v] of Object.entries(u.returned)) net[fam] = (net[fam] || 0) - v;
     const budget = Number(i.budget) || 0;
-    return { ...i, spent: u.spent, payments: u.count, bought: u.qty, left: budget - u.spent, over: budget > 0 && u.spent > budget };
+    return { ...i, spent: u.spent, payments: u.count, bought: net, boughtGross: u.qty, returned: u.returned, returns: u.returns, returnedTk: u.returnedTk, left: budget - u.spent, over: budget > 0 && u.spent > budget };
   });
   t.budget = itemRows.reduce((x, i) => x + (Number(i.budget) || 0), 0);
   t.unbudgeted = byItem.none?.spent || 0;
@@ -483,8 +507,8 @@ const listPayload = (visible, user, sums, pend) => visible.map((e) => {
       const mine = sums.filter((x) => String(x._id.e) === String(e._id));
       const get = (k, adv) => mine.filter((x) => x._id.k === k && (adv === undefined || x._id.adv === adv)).reduce((a, x) => a + x.sum, 0);
       const income = get("income");
-      const expense = get("expense") + get("credit");
-      const cash = (Number(e.openingBalance) || 0) + income + get("refund") - get("expense", false) - get("advance") - get("out") - get("settle");
+      const expense = get("expense") + get("credit") - get("return");
+      const cash = (Number(e.openingBalance) || 0) + income + get("refund") + get("return", false) - get("expense", false) - get("advance") - get("out") - get("settle");
       return {
         ...publicEvent(e, me),
         me,
@@ -638,6 +662,7 @@ const lineTitle = (e, name) => {
     case "out": return `${e.party}-এ পাঠানো`;
     case "credit": return `বাকিতে আনা: ${[e.category, e.party].filter(Boolean).join(" · ")}`;
     case "settle": return `${e.party}-এর বাকি শোধ`;
+    case "return": return `জিনিস ফেরত: ${[e.category, e.party].filter(Boolean).join(" · ")}`;
     case "handover": return e.holder === name ? `${e.toHolder}-কে দিলেন` : `${e.holder}-এর কাছ থেকে পেলেন`;
     default: return e.kind;
   }
@@ -670,7 +695,8 @@ const buildStatement = (event, entries, rawName) => {
     if (holder !== name) continue;
     if (e.kind === "income" || e.kind === "refund") { sum.received += a; add({ ...base, in: a, out: 0 }); }
     else if (e.kind === "credit") { sum.credit += a; add({ ...base, in: 0, out: 0, info: `বাকি ${a}`, amount: a }); }
-    else if (e.kind === "expense" && e.advanceId) add({ ...base, in: 0, out: 0, info: "অগ্রিমের টাকা থেকে", amount: a });
+    else if (e.kind === "return" && !e.advanceId) { sum.received += a; add({ ...base, in: a, out: 0 }); }
+    else if ((e.kind === "expense" || e.kind === "return") && e.advanceId) add({ ...base, in: 0, out: 0, info: e.kind === "return" ? "অগ্রিমে ফেরত" : "অগ্রিমের টাকা থেকে", amount: a });
     else { sum.spent += a; add({ ...base, in: 0, out: a }); }
   }
   const checks = (Array.isArray(event.cashChecks) ? event.cashChecks : []).filter((c) => c.holder === name).slice(-20).reverse();
@@ -797,7 +823,7 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
     if (!e.party) throw createHttpError(400, kind === "credit" ? "কোন দোকান থেকে বাকিতে আনা হলো, দোকানের নাম লিখুন" : "কোন দোকানের বাকি শোধ হলো, দোকান বাছুন");
   }
   if (kind === "credit") e.via = s(b.via, 120);
-  if (kind === "expense" || kind === "advance" || kind === "credit") {
+  if (["expense", "advance", "credit", "return"].includes(kind)) {
     if (b.itemId) {
       e.itemId = oid(b.itemId);
       const it = e.itemId && (await Items.findOne({ _id: e.itemId, eventId: event._id, removed: { $ne: true } }));
@@ -812,10 +838,11 @@ const readEntry = async (event, b, me = { manager: true }, req = null) => {
       }
     }
   }
+  if (kind === "return" && !e.itemId && !e.category) throw createHttpError(400, "কোন জিনিস ফেরত দিলেন, খাত বাছুন বা লিখুন");
   // কে খরচ করলেন / কার হাতে টাকা: লগইন করা মানুষের নাম নিজে থেকে বসে; শুধু ম্যানেজার অন্যের নাম লিখতে পারেন
   if (!me.manager && req) e.holder = who(req).name;
   if (!e.holder && req) e.holder = who(req).name;
-  if ((kind === "expense" || kind === "refund") && b.advanceId) {
+  if (["expense", "refund", "return"].includes(kind) && b.advanceId) {
     e.advanceId = oid(b.advanceId);
     const a = e.advanceId && (await Entries.findOne({ _id: e.advanceId, eventId: event._id, kind: "advance", status: { $ne: "rejected" }, ...LIVE }));
     if (!a) throw createHttpError(400, "অগ্রিমটি পাওয়া যায়নি");
@@ -1657,4 +1684,6 @@ module.exports = {
   statementAccess,
   statement,
   cashCheck,
+  // আয়োজন (plan.js) একই নিয়মে চলে
+  helpers: { Events, LIVE, s, money, oid, today, who, diff, trace, safeHistory, needView, needMember, needManager },
 };

@@ -1,6 +1,7 @@
 const { ObjectId } = require("mongodb");
 const { handleSuccess } = require("../../Services/SuccessError");
 const { NewsModel } = require("../../Dbconfig/DatabaseConfig");
+const { keepVersion } = require("../../modules/trash/store");
 
 const newsUpdateController = async (req, res, next) => {
   try {
@@ -20,6 +21,7 @@ const newsUpdateController = async (req, res, next) => {
     if (isUrl(metaImage)) fields.metaImage = metaImage;
     const update = { $set: fields };
     const options = { new: true };
+    await keepVersion(NewsModel, await NewsModel.findOne(filter));
     const Updated = await NewsModel.updateOne(filter, update, options);
     return handleSuccess(res, {
       statusCode: 201,

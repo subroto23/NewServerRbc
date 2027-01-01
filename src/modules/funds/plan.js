@@ -10,6 +10,7 @@
 const createHttpError = require("http-errors");
 const { client } = require("../../Dbconfig/DatabaseConfig");
 const { helpers } = require("./controller");
+const { isOpenPage } = require("./visibility");
 
 const { Events, LIVE, s, money, oid, today, who, diff, trace, safeHistory, needView, needMember, needManager } = helpers;
 const Plans = client.db("rbcDatabase").collection("fundPlans");
@@ -22,7 +23,7 @@ const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const PUBLIC_FIELDS = ["_id", "type", "title", "person", "people", "group", "date", "from", "to", "place", "qty", "unit", "headcount", "returnedQty", "status"];
 
 /** অনুষ্ঠানের খোলা পাতা আছে কি না (লগইন ছাড়া দেখা যায়)। */
-const isOpen = (event) => event.visibility === "public" && event.planPublic !== false && !event.hidden && !event.deleted && !event.purged;
+const isOpen = (event) => isOpenPage(event) && event.planPublic !== false && !event.hidden && !event.deleted && !event.purged;
 const pick = (row) => Object.fromEntries(PUBLIC_FIELDS.filter((k) => row[k] !== undefined).map((k) => [k, row[k]]));
 const order = (a, b) => (a.date || "9999").localeCompare(b.date || "9999") || (a.from || "99").localeCompare(b.from || "99") || a.createdAt - b.createdAt;
 const openRows = (eventId) => Plans.find({ eventId, shown: true, cancelled: { $ne: true } }).limit(2000).toArray();
@@ -80,7 +81,7 @@ const listPlan = async (req, res, next) => {
   try {
     const { event, me } = await needView(req);
     const rows = me.member ? await Plans.find({ eventId: event._id }).limit(5000).toArray() : await openRows(event._id);
-    const write = me.manager || (me.assistant && event.status !== "closed");
+    const write = !me.locked && (me.manager || (me.assistant && event.status !== "closed"));
     res.send({
       success: true,
       payload: {

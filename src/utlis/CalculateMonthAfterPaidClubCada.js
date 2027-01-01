@@ -1,6 +1,5 @@
 const moment = require("moment");
 const nodemailer = require("nodemailer");
-const smtpTransport = require("nodemailer-smtp-transport");
 const { monthcada } = require("../Dbconfig/DatabaseConfig");
 const calculateTotalMonths = require("./calculateTotalMonths");
 const previousMonthGenerator = require("./PreviousMonthGenerator");
@@ -61,16 +60,14 @@ const CalculateMonthAfterPaidClubCada = async (
 
   const data = userBasedPrevCadaDetails;
   //Send Schedule SMS
-  const transporter = nodemailer.createTransport(
-    smtpTransport({
+  const transporter = nodemailer.createTransport({
       service: "gmail",
       host: "smtp.gmail.com",
       auth: {
         user: `${userEmail}`,
         pass: `${smtpPasswordLatest}`,
       },
-    }),
-  );
+    });
 
   const mailOptions = {
     from: `${userEmail}`,

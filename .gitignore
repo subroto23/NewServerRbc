@@ -134,7 +134,11 @@ firebase-adminsdk*.json
 firebase-adminsdk.json
 .env
 .env*
+!.env.example
 
 # Google service account keys
 concrete-spider-*.json
 *-adminsdk*.json
+
+# ডাটাবেজের ব্যাকআপ (ব্যক্তিগত তথ্য আছে)
+/backups/

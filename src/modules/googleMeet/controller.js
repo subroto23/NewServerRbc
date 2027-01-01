@@ -1,4 +1,7 @@
 const createHttpError = require("http-errors");
+const { ACCESS } = require("../../lib/roles");
+const { permits } = require("../../lib/permissions");
+const sendPushNotification = require("../../Controller/Notification/pushNotification");
 
 const {
   googleMeetLink,
@@ -88,8 +91,7 @@ const googleMeetCreateUpdateController = async (
         "Push Notification Error:",
         error
       );
-      if (typeof res !== "undefined" && res && !res.headersSent) res.status(500).send({ success: false, message: "সার্ভারে সমস্যা হয়েছে, আবার চেষ্টা করুন" });
-  }
+    }
 
     // ============================================
     // RESPONSE
@@ -127,9 +129,16 @@ const googleMeetGetController = async (
       );
     }
 
+    // পাসওয়ার্ড শুধু মিটিং যিনি পরিচালনা করেন তাঁর জন্য; অ্যাপ এটি দেখায় না
+    const manages =
+      req.user &&
+      (ACCESS.admin.includes(req.user.role) ||
+        permits(req.user.permissions || [], "POST", "/api/v1/google-meet"));
+    const { password, ...open } = meeting;
+
     return res.status(200).json({
       success: true,
-      data: meeting,
+      data: manages ? meeting : open,
     });
   } catch (error) {
     next(error);

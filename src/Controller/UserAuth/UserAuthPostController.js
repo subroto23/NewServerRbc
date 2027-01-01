@@ -37,6 +37,19 @@ const UserAuthPostController = async (req, res, next) => {
     const name = cleanName(firebaseUser.name) || cleanName(req.body?.name) || email.split("@")[0];
     const now = new Date();
 
+    // যাচাই না করা ই-মেইল দিয়ে আগে থেকে থাকা অন্যের অ্যাকাউন্টে ঢোকা যায় না।
+    // একই Firebase অ্যাকাউন্ট (uid) হলে আগের মতোই চলে।
+    if (firebaseUser.email_verified !== true) {
+      const existing = await authUser.findOne(
+        { email: { $in: [email, firebaseUser.email] } },
+        { projection: { uid: 1, role: 1, extraRoles: 1, permissions: 1 } },
+      );
+      const elevated = existing && ((existing.role && existing.role !== "user") || existing.extraRoles?.length || existing.permissions?.length);
+      if (existing && existing.uid !== firebaseUser.uid && (existing.uid || elevated)) {
+        throw createHttpError(403, "নিরাপত্তার জন্য আগে ই-মেইল যাচাই করুন: ই-মেইলে পাঠানো যাচাইয়ের লিংকে চাপুন, অথবা Google দিয়ে লগইন করুন");
+      }
+    }
+
     const account = await authUser.findOneAndUpdate(
       { email: { $in: [email, firebaseUser.email] } },
       {

@@ -15,7 +15,7 @@
  *     return  কেনা জিনিস দোকানে ফেরত দিয়ে টাকা পাওয়া: খরচ ও কেনা পরিমাণ থেকে বাদ যায়, টাকা যিনি পেলেন তাঁর হাতে আসে
  *             (advanceId থাকলে টাকা সেই অগ্রিমে ফেরে, তহবিলের কারো হাতে নয়)
  *   সহকারীর এন্ট্রি "অপেক্ষমাণ" থাকে, ম্যানেজার অনুমোদন দিলে হিসাবে আসে। ম্যানেজারের নিজের এন্ট্রি সরাসরি অনুমোদিত।
- * - সবাই (লগইন ছাড়াও, ইভেন্ট "public" হলে) শুধু অনুমোদিত হিসাব দেখেন; টিম সব দেখে।
+ * - টিমের বাইরে যাঁদের দেখার অনুমতি আছে (visibility.js) তাঁরা শুধু অনুমোদিত হিসাব দেখেন; টিম সব দেখে। লগইন ছাড়া টাকার হিসাব দেখা যায় না।
  */
 const createHttpError = require("http-errors");
 const { ObjectId } = require("mongodb");
@@ -35,6 +35,7 @@ const Catalog = db.collection("fundCatalog");
 const Accounts = db.collection("auth");
 const { normalize: normUser } = require("../../lib/username");
 const { RULES: UNIT_RULES, guessUnit } = require("./units");
+const { readLevel, roleCanView } = require("./visibility");
 
 const KINDS = ["income", "expense", "advance", "refund", "out", "handover", "credit", "settle", "return"];
 /** দোকানের নাম মেলানোর চাবি: বাড়তি ফাঁকা ও ছোট-বড় হাতের অক্ষর বাদ */
@@ -99,13 +100,16 @@ const committee = (list) =>
     .map((m) => ({ name: s(m?.name, 120), post: s(m?.post, 80), phone: s(m?.phone, 30) }))
     .filter((m) => m.name);
 
+/** শেষ তারিখ দেওয়া থাকলে এবং সেই দিন (ঢাকার সময়) পেরিয়ে গেলে। */
+const isOver = (event) => ISO.test(event.endDate || "") && today() > event.endDate;
 /** এই ব্যবহারকারী ইভেন্টে কী করতে পারেন। সাইটের অ্যাডমিন সব ইভেন্টের ম্যানেজার। */
 const roleIn = (event, user) => {
-  if (!user) return { member: false, manager: false, assistant: false, admin: false };
+  if (!user) return { member: false, manager: false, assistant: false, admin: false, locked: false };
   const e = (user.email || "").toLowerCase();
   const manager = user.role === "admin" || (event.managers || []).some((p) => p.email === e);
   const assistant = !manager && (event.assistants || []).some((p) => p.email === e);
-  return { member: manager || assistant, manager, assistant, admin: user.role === "admin" };
+  const admin = user.role === "admin";
+  return { member: manager || assistant, manager, assistant, admin, locked: (manager || assistant) && !admin && isOver(event) };
 };
 
 const isAdmin = (req) => req.user?.role === "admin";
@@ -115,7 +119,8 @@ const needAdmin = (req) => {
   if (!req.user) throw createHttpError(401, "লগইন করা প্রয়োজন");
   if (!isAdmin(req)) throw createHttpError(403, "শুধু সুপার অ্যাডমিন এটি করতে পারেন");
 };
-const canView = (event, user) => event.visibility === "public" || (user && (event.visibility === "members" || roleIn(event, user).member));
+/** টাকার হিসাব কে দেখবেন: টিম সব সময়, বাকিরা "কারা দেখবেন" স্তর অনুযায়ী (visibility.js)। লগইন ছাড়া কেউ নয়। */
+const canView = (event, user) => Boolean(user) && (roleIn(event, user).member || roleCanView(event, user.role));
 
 const loadEvent = async (req) => {
   const id = oid(req.params.id);
@@ -135,6 +140,8 @@ const needMember = async (req) => {
   const event = await loadEvent(req);
   const me = roleIn(event, req.user);
   if (!me.member) throw createHttpError(403, "আপনি এই ইভেন্টের টিমে নেই");
+  // শেষ তারিখের পর টিম শুধু পড়তে পারে (যেমন রশিদ); লেখা ও বদল শুধু সুপার অ্যাডমিন
+  if (me.locked && req.method !== "GET") throw createHttpError(409, "অনুষ্ঠানের শেষ তারিখ পেরিয়ে গেছে, তাই আর লেখা বা বদলানো যাবে না। ভুল থাকলে সুপার অ্যাডমিনকে জানান");
   if (event.status === "closed" && !me.manager) throw createHttpError(409, "হিসাব বন্ধ করা হয়েছে");
   return { event, me };
 };
@@ -389,7 +396,7 @@ const readEventBody = async (b, partial, event = {}) => {
   if (b.place !== undefined) out.place = s(b.place, 200);
   for (const k of ["startDate", "endDate"]) if (b[k] !== undefined) out[k] = ISO.test(b[k]) ? b[k] : "";
   if (b.status !== undefined) out.status = STATUSES.includes(b.status) ? b.status : "active";
-  if (b.visibility !== undefined) out.visibility = ["public", "members", "team"].includes(b.visibility) ? b.visibility : "public";
+  if (b.visibility !== undefined) out.visibility = readLevel(b.visibility);
   if (b.openingBalance !== undefined) {
     out.openingBalance = money(b.openingBalance || 0);
     if (Number.isNaN(out.openingBalance)) throw createHttpError(400, "শুরুর জমা সঠিক নয়");
@@ -588,8 +595,10 @@ const campaignOptions = async (req, res, next) => {
   try {
     const list = await Campaigns.find({}, { projection: { name: 1, year: 1, status: 1 } }).sort({ year: -1, createdAt: -1 }).limit(100).toArray();
     // কোন তালিকা কোনো তহবিলে যুক্ত আছে: যুক্ত করা যায় শুধু খালি জায়গায়
-    const used = await Events.find({ campaignId: { $in: list.map((c) => c._id) }, purged: { $ne: true }, deleted: { $ne: true } }, { projection: { campaignId: 1, title: 1 } }).toArray();
-    const takenBy = new Map(used.map((e) => [String(e.campaignId), { _id: e._id, title: e.title }]));
+    const used = await Events.find({ campaignId: { $in: list.map((c) => c._id) }, purged: { $ne: true }, deleted: { $ne: true } }, { projection: { campaignId: 1, title: 1, visibility: 1, hidden: 1, managers: 1, assistants: 1 } }).toArray();
+    // যে তহবিল দেখার অনুমতি নেই তার নাম ও আইডি যায় না, শুধু জানা যায় তালিকাটি খালি নেই
+    const shown = (e) => canView(e, req.user) && (!e.hidden || isAdmin(req));
+    const takenBy = new Map(used.map((e) => [String(e.campaignId), shown(e) ? { _id: e._id, title: e.title } : { _id: null, title: "অন্য একটি তহবিল" }]));
     res.send({ success: true, payload: list.map((c) => ({ _id: c._id, title: `${c.name} ${bnYear(c.year)}`, year: c.year, status: c.status, fund: takenBy.get(String(c._id)) || null })) });
   } catch (e) {
     next(e);

@@ -6,6 +6,10 @@ const notFound = (req, res) => {
 
 // eslint-disable-next-line no-unused-vars
 const errorHandler = (err, req, res, next) => {
+  if (res.headersSent) {
+    console.error(`[${req.method} ${req.path}] after response:`, err.message);
+    return;
+  }
   let status = err.status || err.statusCode || 500;
   if (err.type === "entity.too.large") status = 413;
   if (err.type === "entity.parse.failed") status = 400;

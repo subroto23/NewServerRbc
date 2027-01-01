@@ -16,24 +16,29 @@ const MonthCadaPostController = async (req, res) => {
     const pay = Math.max(0, parseInt(req.body?.pay, 10) || 0);
     const discount = Math.max(0, parseInt(req.body?.discount, 10) || 0);
     const perValue = Number(req.body?.perValue) || 50;
-    if (!email) return res.status(400).send({ success: false, message: "সদস্য নির্বাচন করুন" });
+    if (!email || typeof email !== "string") return res.status(400).send({ success: false, message: "সদস্য নির্বাচন করুন" });
     if (!pay && !discount) return res.status(400).send({ success: false, message: "কমপক্ষে এক মাসের চাঁদা দিন" });
+
+    if (pay > 600 || discount > 600) return res.status(400).send({ success: false, message: "মাসের সংখ্যা সঠিক নয়" });
 
     const member = await authUser.findOne({ email });
     if (!member) return res.status(404).send({ success: false, message: "সদস্য পাওয়া যায়নি" });
 
     if (pay > 0) await CalculateMonthAfterPaidClubCada(pay, perValue, email);
 
-    let record = await monthcada.findOne({ email });
-    if (!record) {
-      const monthCount = startClubYearsToCurrentYearsMonthCount();
-      record = { email, name: member.name, month: new Array(Math.max(0, Number(monthCount) - 1)).fill(0) };
-      await monthcada.insertOne(record);
-    }
+    const monthCount = startClubYearsToCurrentYearsMonthCount();
+    await monthcada.updateOne(
+      { email },
+      { $setOnInsert: { name: member.name, month: new Array(Math.max(0, Number(monthCount) - 1)).fill(0) } },
+      { upsert: true },
+    );
+    await monthcada.updateOne({ email, $expr: { $not: [{ $isArray: "$month" }] } }, { $set: { month: [] } });
 
-    const before = Array.isArray(record.month) ? record.month : [];
+    // একসাথে দুটি জমা এলেও কোনোটি হারায় না: তালিকার শেষে যোগ হয়, পুরো তালিকা বদলানো হয় না
     const added = pay > 0 ? new Array(pay).fill(1) : new Array(discount).fill(0);
-    const result = await monthcada.updateOne({ email }, { $set: { month: [...before, ...added] } }, { upsert: true });
+    const record = await monthcada.findOneAndUpdate({ email }, { $push: { month: { $each: added } } }, { returnDocument: "before" });
+    const before = record.month;
+    const result = { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
 
     // The months this entry covered, for the receipt shown after saving.
     const fromIndex = before.length;

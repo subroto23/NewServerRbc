@@ -1068,6 +1068,22 @@ const review = async (req, res, next) => {
 // ---------- ফর্দ / খাত ----------
 const GENERAL = "সাধারণ";
 const sameName = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
+/** তৈরি ফর্দে একই জিনিস চেনার চাবি: বন্ধনীর অংশ, বানানভেদ (চাউল/চাল, ডাউল/ডাল) ও যতিচিহ্ন বাদ।
+ *  "আতপ চাল (ভোগ)" আর "আতপ চাল" একই জিনিস। ফ্রন্টেন্ডেও একই নিয়ম (src/lib/readyLists.js → nameKey)। */
+const nameKey = (n) => {
+  const raw = String(n || "").toLowerCase().trim();
+  const k = raw.replace(/\([^)]*\)/g, " ").replace(/চাউল/g, "চাল").replace(/ডাউল/g, "ডাল").replace(/[\s\-–,.।/]+/g, " ").trim();
+  return k || raw;
+};
+// একই জিনিসের অন্য নাম (catalogOne.js → alias): নতুন যোগের সময়ও "আগে থেকেই আছে" ধরা পড়ে
+const CATALOG_ALIAS = Object.fromEntries(Object.entries(require("./catalogOne").alias || {}).map(([a, b]) => [nameKey(a), nameKey(b)]));
+// চাবি → ঠিক নাম (যেমন "বাতাসা"), এক করার সময় অন্য নামে থাকা জিনিসের নাম বদলাতে
+const CATALOG_NAME = Object.fromEntries(Object.values(require("./catalogOne").alias || {}).map((b) => [nameKey(b), b]));
+const catKey = (n) => {
+  let k = nameKey(n);
+  for (let i = 0; i < 4 && CATALOG_ALIAS[k]; i += 1) k = CATALOG_ALIAS[k];
+  return k;
+};
 const readItem = (b) => {
   const name = s(b.name, 120);
   if (!name) throw createHttpError(400, "খাতের নাম দিন");
@@ -1115,7 +1131,7 @@ const createItem = async (req, res, next) => {
     // নতুন নাম নিজে থেকে সাজেশনে যোগ হয় (পরের বার টাইপ করতে হবে না); আলাদা করে তালিকা সামলাতে হয় না
     if (docs.length && req.body?.saveToCatalog !== false) {
       await ensureSeed();
-      await addToCatalog(req, docs.map((d) => ({ list: s(req.body.list, 80) || DEFAULT_LIST, group: d.group, name: d.name, unit: d.unit, qty: d.qty, price: d.qty && d.unitPrice ? d.unitPrice * d.qty : d.budget })), { quiet: true });
+      await addToCatalog(req, docs.map((d) => ({ group: d.group, name: d.name, unit: d.unit, qty: d.qty, price: d.qty && d.unitPrice ? d.unitPrice * d.qty : d.budget })), { quiet: true });
     }
     res.status(201).send({ success: true, payload: docs, skipped });
   } catch (e) {
@@ -1196,6 +1212,77 @@ const Meta = db.collection("fundMeta");
 const MIGRATIONS = [require("./catalogMore"), require("./catalogMore2")];
 const topUpCatalog = async () => {
   for (const more of MIGRATIONS) await runCatalogMigration(more);
+  await mergeCatalog(require("./catalogOne"));
+};
+/**
+ * সব তালিকা এক ফর্দে, প্রতিটি জিনিস একবার (catalogOne.js দেখুন)। একবারই চলে।
+ * একই চাবির কয়েকটি থাকলে: বন্ধনী ছাড়া নামেরটি থাকে (না থাকলে পুরনো দুর্গাপূজা তালিকার আগেরটি, বন্ধনী বাদ দিয়ে), বাকিগুলো সরে।
+ */
+const mergeCatalog = async (more) => {
+  if (await Meta.findOne({ _id: more.version })) return;
+  const by = { name: "তৈরি ফর্দ এক করা", email: "" };
+  const now = new Date();
+  for (const [from, to] of Object.entries(more.groupRename || {})) {
+    await Catalog.updateMany({ group: from }, { $set: { group: to } });
+  }
+  const all = await Catalog.find({}, { projection: { list: 1, name: 1, group: 1, order: 1 } }).toArray();
+  all.sort((a, b) => (a.list === more.fromList || a.list === DEFAULT_LIST ? 0 : 1) - (b.list === more.fromList || b.list === DEFAULT_LIST ? 0 : 1) || (Number(a.order) || 0) - (Number(b.order) || 0));
+  const keyOf = catKey;
+  const groups = new Map();
+  all.forEach((x) => {
+    const k = keyOf(x.name);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(x);
+  });
+  const gone = [];
+  const renames = [];
+  for (const [k, list] of groups) {
+    if (list.length < 2) {
+      // একাই আছে, কিন্তু অন্য নামে (যেমন শুধু "হরির লুটের বাতাসা"): ঠিক নামে
+      const x = list[0];
+      if (CATALOG_NAME[k] && x.name !== CATALOG_NAME[k]) renames.push({ _id: x._id, from: x.name, to: CATALOG_NAME[k] });
+      continue;
+    }
+    const plain = (x) => !/[()]/.test(x.name);
+    const keep = list.find((x) => nameKey(x.name) === k && plain(x)) || list.find((x) => nameKey(x.name) === k) || list.find(plain) || list[0];
+    list.forEach((x) => x !== keep && gone.push(x._id));
+    const clean = nameKey(keep.name) !== k && CATALOG_NAME[k] ? CATALOG_NAME[k] : keep.name.replace(/\s*\([^)]*\)\s*/g, " ").replace(/\s+/g, " ").trim();
+    if (clean && clean !== keep.name) renames.push({ _id: keep._id, from: keep.name, to: clean });
+  }
+  if (gone.length) await Catalog.deleteMany({ _id: { $in: gone } });
+  for (const r of renames) {
+    await Catalog.updateOne({ _id: r._id }, { $set: { name: r.to }, $push: { history: { at: now, by, action: "update", changes: [{ field: "name", label: "নাম", from: r.from, to: r.to }] } } });
+  }
+  await Catalog.updateMany({ list: { $ne: DEFAULT_LIST } }, { $set: { list: DEFAULT_LIST } });
+  let order = all.reduce((m, x) => Math.max(m, Number(x.order) || 0), 0);
+  const docs = [];
+  (more.groups || []).forEach(([group, names]) => {
+    names.split("|").forEach((name) => {
+      const k = keyOf(name);
+      if (!name || groups.has(k)) return;
+      groups.set(k, []);
+      docs.push({ list: DEFAULT_LIST, group, name: CATALOG_NAME[k] || name, qty: null, unit: guessUnit(name), price: null, order: ++order, createdBy: by, createdAt: now });
+    });
+  });
+  // নির্দিষ্ট জিনিস নির্দিষ্ট দলে (যেমন সব সবজি "সবজি বাজার"-এ); না থাকলে সেই দলে নতুন
+  const moveTo = new Map();
+  Object.entries(more.move || {}).forEach(([group, names]) => names.split("|").forEach((name) => name && moveTo.set(keyOf(name), { group, name })));
+  for (const [k, m] of moveTo) {
+    if (groups.has(k)) continue;
+    groups.set(k, []);
+    docs.push({ list: DEFAULT_LIST, group: m.group, name: m.name, qty: null, unit: guessUnit(m.name), price: null, order: ++order, createdBy: by, createdAt: now });
+  }
+  if (docs.length) await Catalog.insertMany(docs);
+  const ops = [];
+  if (moveTo.size) {
+    const now2 = await Catalog.find({}, { projection: { name: 1, group: 1 } }).toArray();
+    now2.forEach((x) => {
+      const m = moveTo.get(keyOf(x.name));
+      if (m && m.group !== x.group) ops.push({ updateOne: { filter: { _id: x._id }, update: { $set: { group: m.group } } } });
+    });
+    if (ops.length) await Catalog.bulkWrite(ops);
+  }
+  await Meta.updateOne({ _id: more.version }, { $set: { at: now, added: docs.length, removed: gone.length, renamed: renames.length, moved: ops.length } }, { upsert: true });
 };
 const runCatalogMigration = async (more) => {
   if (await Meta.findOne({ _id: more.version })) return;
@@ -1248,17 +1335,18 @@ const readCatalog = (b) => {
   const qty = b.qty === "" || b.qty === undefined || b.qty === null ? null : money(b.qty);
   const price = b.price === "" || b.price === undefined || b.price === null ? null : money(b.price);
   if (Number.isNaN(qty) || Number.isNaN(price)) throw createHttpError(400, "সংখ্যা সঠিক নয়");
-  return { list: s(b.list, 80) || DEFAULT_LIST, group: s(b.group, 80) || GENERAL, name, unit: s(b.unit, 30), qty, price };
+  // তৈরি ফর্দ একটাই (আগের আলাদা তালিকা আর নেই)
+  return { list: DEFAULT_LIST, group: s(b.group, 80) || GENERAL, name, unit: s(b.unit, 30), qty, price };
 };
 const addToCatalog = async (req, list, { quiet = false } = {}) => {
   const rows = list.map(readCatalog);
-  const lists = [...new Set(rows.map((r) => r.list))];
-  const have = await Catalog.find({ list: { $in: lists } }, { projection: { list: 1, name: 1, group: 1, order: 1 } }).toArray();
+  const have = await Catalog.find({}, { projection: { list: 1, name: 1, group: 1, order: 1 } }).toArray();
   const maxOrder = have.reduce((m, x) => Math.max(m, Number(x.order) || 0), 0);
   const docs = [];
   const skipped = [];
   rows.forEach((r, i) => {
-    const dup = have.find((x) => x.list === r.list && sameName(x.name, r.name)) || docs.find((x) => x.list === r.list && sameName(x.name, r.name));
+    // একই জিনিস দুইবার নয়, অন্য দলে হলেও না ("আতপ চাল (পায়েস)" ≈ "আতপ চাল")
+    const dup = have.find((x) => catKey(x.name) === catKey(r.name)) || docs.find((x) => catKey(x.name) === catKey(r.name));
     if (dup) return skipped.push({ name: r.name, group: dup.group });
     docs.push({ ...r, order: maxOrder + 1 + i, createdBy: who(req), createdAt: new Date() });
   });
@@ -1271,8 +1359,8 @@ const addToCatalog = async (req, list, { quiet = false } = {}) => {
 const catalog = async (req, res, next) => {
   try {
     await ensureSeed();
-    const [items, can] = await Promise.all([Catalog.find({}, { projection: { createdBy: 0, history: 0 } }).sort({ list: 1, order: 1 }).limit(5000).toArray(), catalogRole(req)]);
-    const lists = [...new Set(items.map((i) => i.list))].sort((a, b) => (a === DEFAULT_LIST ? -1 : b === DEFAULT_LIST ? 1 : a.localeCompare(b)));
+    const [items, can] = await Promise.all([Catalog.find({}, { projection: { group: 1, name: 1, unit: 1, qty: 1, price: 1, order: 1 } }).sort({ order: 1 }).limit(6000).toArray(), catalogRole(req)]);
+    const lists = [DEFAULT_LIST];
     // একক ফাঁকা থাকলে নাম দেখে স্বাভাবিক একক; নিয়মগুলো ফ্রন্টেন্ডেও যায় (নতুন লেখা নামের জন্য)
     const rows = items.map((i) => (i.unit ? i : { ...i, unit: guessUnit(i.name) }));
     res.send({ success: true, payload: { lists, items: rows, can, note: seed.note, unitRules: UNIT_RULES } });
@@ -1306,7 +1394,8 @@ const catalogEdit = async (req, res, next) => {
     const old = await loadCatalog(req);
     const set = readCatalog({ ...old, ...req.body });
     if (!sameName(set.name, old.name) || set.list !== old.list) {
-      const dup = await Catalog.findOne({ list: set.list, _id: { $ne: old._id }, name: new RegExp(`^${escRx(set.name)}$`, "i") });
+      const others = await Catalog.find({ _id: { $ne: old._id } }, { projection: { name: 1, group: 1 } }).toArray();
+      const dup = others.find((x) => catKey(x.name) === catKey(set.name));
       if (dup) throw createHttpError(409, `"${set.name}" তালিকায় আগে থেকেই আছে (${dup.group})`);
     }
     await Catalog.updateOne({ _id: old._id }, { $set: { ...set, updatedAt: new Date(), updatedBy: who(req) } });
@@ -1330,7 +1419,7 @@ const catalogRemove = async (req, res, next) => {
 const catalogGroup = async (req, res, next) => {
   try {
     if (!(await catalogRole(req)).edit) throw createHttpError(403, "তৈরি ফর্দ বদলাতে পারেন শুধু সুপার অ্যাডমিন");
-    const list = s(req.body?.list, 80) || DEFAULT_LIST;
+    const list = DEFAULT_LIST;
     const from = s(req.body?.from, 80);
     const to = s(req.body?.to, 80);
     if (!from || !to) throw createHttpError(400, "দলের পুরনো ও নতুন নাম দিন");

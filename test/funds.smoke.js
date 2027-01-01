@@ -187,6 +187,8 @@ const ROOT = path.join(__dirname, "..");
     const p = o3.pledges.find((x) => x.name === "রাম");
     check("pronami pledges appear", p && p.linked && p.amount === 1000 && p.paid === 600 && p.due === 400, o3.pledges);
     check("pronami payments counted as income", o3.totals.income === before + 600 && o3.bySource.some((s) => s.key === "chada"), o3.totals);
+    { const g = o3.incomeBy.find((x) => x.key === "guest"); const sum = o3.incomeBy.reduce((x, y) => x + y.amount, 0);
+      check("who gave: grouped by source with names", g && g.label === "অতিথির অনুদান" && g.people.some((p) => p.name === "অতিথি") && sum === o3.totals.income, o3.incomeBy); }
     check("pronami money in collector's hand", o3.holders.some((h) => h.name === "মানিক" && h.received === 600), o3.holders);
     check("linked campaign shown", o3.event.campaign?.title === "দুর্গা পূজা ২০২৬", o3.event); }
   r = await call("GET", `${F}/entries?kind=income`, null, viewer); check("pronami payments listed", r.data.payload.items.some((x) => x.linked && x.party === "রাম"), r.data.payload.total);

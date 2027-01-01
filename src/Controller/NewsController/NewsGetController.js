@@ -3,7 +3,7 @@ const { handleSuccess } = require("../../Services/SuccessError");
 const { NewsModel } = require("../../Dbconfig/DatabaseConfig");
 const newsGetController = async (req, res, next) => {
   try {
-    const allNews = await NewsModel.find().toArray();
+    const allNews = await NewsModel.find({}, { projection: { email: 0 } }).toArray();
     allNews.reverse();
     if (!allNews) {
       throw createHttpError("এই মুহুর্তে ডাটাবেজে কোনো নিউজ নেই");

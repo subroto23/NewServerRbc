@@ -1,6 +1,6 @@
 const { notification } = require("../../Dbconfig/DatabaseConfig");
 
-const notificationGetController = async (req, res) => {
+const notificationGetController = async (req, res, next) => {
   try {
     const result = await notification
       .aggregate([
@@ -14,7 +14,7 @@ const notificationGetController = async (req, res) => {
       .toArray();
     return res.status(200).send(result[0]);
   } catch (error) {
-    console.log(error);
+    next(error);
   }
 };
 module.exports = notificationGetController;

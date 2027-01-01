@@ -15,6 +15,25 @@ const { ObjectId } = require(
 const {
   villagePeople,
 } = require("../../Dbconfig/DatabaseConfig");
+const { keepVersion } = require("../trash/store");
+
+// এডিট ফর্মে যা থাকে শুধু তাই বদলানো যায়
+const EDITABLE = [
+  "name", "gender", "fatherId", "motherId", "mobile", "whatsapp", "facebook", "email",
+  "occupation", "dateOfBirth", "dateOfDeath", "bloodGroup", "nid", "profileImage",
+];
+/** NID নম্বর দেখেন শুধু অ্যাডমিন ও যাঁকে "গ্রামবাসীর তথ্য" অনুমতি দেওয়া হয়েছে। */
+const seesNid = (req) =>
+  req.user?.role === "admin" || (req.user?.permissions || []).some((p) => p.startsWith("villagers:"));
+const view = (req, person) => {
+  if (!person || seesNid(req)) return person;
+  const { nid, ...rest } = person;
+  return rest;
+};
+const toId = (value) => {
+  if (!ObjectId.isValid(value)) throw createHttpError(400, "অবৈধ আইডি");
+  return new ObjectId(value);
+};
 
 // ======================================================
 // CREATE PERSON
@@ -61,11 +80,11 @@ const createVillagePersonController =
         gender: gender || "",
 
         fatherId: fatherId
-          ? new ObjectId(fatherId)
+          ? toId(fatherId)
           : null,
 
         motherId: motherId
-          ? new ObjectId(motherId)
+          ? toId(motherId)
           : null,
 
         spouseIds: [],
@@ -120,9 +139,7 @@ const createVillagePersonController =
       if (fatherId) {
         await villagePeople.updateOne(
           {
-            _id: new ObjectId(
-              fatherId
-            ),
+            _id: toId(fatherId),
           },
           {
             $addToSet: {
@@ -140,9 +157,7 @@ const createVillagePersonController =
       if (motherId) {
         await villagePeople.updateOne(
           {
-            _id: new ObjectId(
-              motherId
-            ),
+            _id: toId(motherId),
           },
           {
             $addToSet: {
@@ -182,7 +197,7 @@ const getAllVillagePeopleController =
 
       return res.status(200).json({
         success: true,
-        data: result,
+        data: result.map((p) => view(req, p)),
       });
     } catch (error) {
       next(error);
@@ -282,15 +297,11 @@ const getSingleVillagePersonController =
         success: true,
 
         data: {
-          ...person,
-
-          father,
-
-          mother,
-
-          spouses,
-
-          children,
+          ...view(req, person),
+          father: view(req, father),
+          mother: view(req, mother),
+          spouses: spouses.map((p) => view(req, p)),
+          children: children.map((p) => view(req, p)),
         },
       });
     } catch (error) {
@@ -307,33 +318,21 @@ const updateVillagePersonController =
     try {
       const { id } = req.params;
 
-      const updateData = {
-        ...req.body,
+      const _id = new ObjectId(id);
+      const before = await villagePeople.findOne({ _id });
+      if (!before) throw createHttpError(404, "Person not found");
 
-        updatedAt: new Date(),
-      };
-
-      // ============================================
-      // OBJECT ID CONVERT
-      // ============================================
-
-      if (updateData.fatherId) {
-        updateData.fatherId =
-          new ObjectId(
-            updateData.fatherId
-          );
+      const updateData = { updatedAt: new Date() };
+      for (const key of EDITABLE) {
+        const value = req.body?.[key];
+        if (value === undefined || (key === "nid" && !seesNid(req))) continue;
+        if (key === "fatherId" || key === "motherId") updateData[key] = value ? toId(value) : null;
+        else if (value === null || typeof value === "string") updateData[key] = value;
       }
+      if (updateData.name !== undefined && !String(updateData.name || "").trim()) throw createHttpError(400, "Name is required");
 
-      if (updateData.motherId) {
-        updateData.motherId =
-          new ObjectId(
-            updateData.motherId
-          );
-      }
-
-      // ============================================
-      // UPDATE
-      // ============================================
+      // ভুল এডিট হলে আগের তথ্য ফেরানো যায়
+      await keepVersion(villagePeople, before);
 
       await villagePeople.updateOne(
         {
@@ -411,9 +410,7 @@ const addSpouseController = async (
       {
         $addToSet: {
           spouseIds:
-            new ObjectId(
-              spouseId
-            ),
+            toId(spouseId),
         },
       }
     );
@@ -424,9 +421,7 @@ const addSpouseController = async (
 
     await villagePeople.updateOne(
       {
-        _id: new ObjectId(
-          spouseId
-        ),
+        _id: toId(spouseId),
       },
       {
         $addToSet: {
@@ -471,7 +466,7 @@ const addChildController = async (req, res, next) => {
       throw createHttpError(404, "Parent not found");
     }
 
-    const childObjectId = new ObjectId(childId);
+    const childObjectId = toId(childId);
 
     // ============================================
     // 1. UPDATE PARENT -> ADD CHILD
@@ -513,7 +508,7 @@ const addChildController = async (req, res, next) => {
     // ============================================
     if (parent.spouseIds && parent.spouseIds.length > 0) {
       for (const spouseId of parent.spouseIds) {
-        const spouseObjectId = new ObjectId(spouseId);
+        const spouseObjectId = toId(spouseId);
 
         // spouse -> add child
         await villagePeople.updateOne(
@@ -660,15 +655,11 @@ const getFamilyTreeController =
         success: true,
 
         data: {
-          person,
-
-          father,
-
-          mother,
-
-          spouses,
-
-          children,
+          person: view(req, person),
+          father: view(req, father),
+          mother: view(req, mother),
+          spouses: spouses.map((p) => view(req, p)),
+          children: children.map((p) => view(req, p)),
         },
       });
     } catch (error) {

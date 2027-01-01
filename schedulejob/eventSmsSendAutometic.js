@@ -3,7 +3,6 @@ const { clientUrl } = require("../src/secret");
 const moment = require("moment");
 moment.locale("en");
 const nodemailer = require("nodemailer");
-const smtpTransport = require("nodemailer-smtp-transport");
 const { EventsModel, authUser } = require("../src/Dbconfig/DatabaseConfig");
 const { userEmail, smtpPasswordLatest } = require("../src/secret");
 const currentDate = require("../src/utlis/currentDate");
@@ -76,16 +75,14 @@ const enventSmsSendAutometic = async (req, res) => {
 
   //Send Schedule SMS
   receviewEmails?.map(async (receiveEmail) => {
-    const transporter = nodemailer.createTransport(
-      smtpTransport({
+    const transporter = nodemailer.createTransport({
         service: "gmail",
         host: "smtp.gmail.com",
         auth: {
           user: `${userEmail}`,
           pass: `${smtpPasswordLatest}`,
         },
-      }),
-    );
+      });
 
     const mailOptions = {
       from: `rupashi.bangla.club@gmail.com`,

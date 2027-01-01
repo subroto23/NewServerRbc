@@ -1,6 +1,7 @@
 const createHttpError = require("http-errors");
 const { postAppsCollection } = require("../../Dbconfig/DatabaseConfig");
 const { ObjectId } = require("mongodb");
+const { cleanText } = require("../../lib/money");
 const sendPushNotification = require("../../Controller/Notification/pushNotification");
 
 const appPostCreateController = async (req, res, next) => {
@@ -9,7 +10,12 @@ const appPostCreateController = async (req, res, next) => {
     if (!email) {
       return res.status(401).send({ success: false, message: "অনুমতি নেই বা তথ্য অসম্পূর্ণ" });
     }
-    const { post, image, creatorName, creatorImage } = req.body;
+    const { post, image, creatorImage } = req.body;
+    // নাম আসে অ্যাকাউন্ট থেকে, অন্যের নামে পোস্ট করা যায় না
+    const creatorName = req.user.name || cleanText(req.body.creatorName, 80);
+    if ([post, image, creatorImage].some((v) => v != null && typeof v !== "string")) {
+      return res.status(400).send({ success: false, message: "পোস্টের তথ্য সঠিক নয়" });
+    }
     const dataValues = {
       date: new Date(),
       post,
@@ -30,8 +36,7 @@ const appPostCreateController = async (req, res, next) => {
       });
     } catch (error) {
       console.log(error);
-      if (typeof res !== "undefined" && res && !res.headersSent) res.status(500).send({ success: false, message: "সার্ভারে সমস্যা হয়েছে, আবার চেষ্টা করুন" });
-  }
+    }
     return res.status(200).send(appPostValue);
   } catch (error) {
     next(
@@ -48,7 +53,7 @@ const appPostAllGetController = async (req, res, next) => {
     appPost.reverse();
 
     if (!appPost) {
-      throw createHttpError("এই মুহুর্তে ডাটাবেজে কোনো পোস্ট নেই");
+      throw createHttpError(404, "এই মুহুর্তে ডাটাবেজে কোনো পোস্ট নেই");
     }
     return res.status(200).send(appPost);
   } catch (error) {
@@ -64,7 +69,7 @@ const appPostIdBasedController = async (req, res, next) => {
       _id: new ObjectId(id),
     });
     if (!appPostsDetails) {
-      throw createHttpError("পোস্টটি খুজে পাওয়া যায় নি");
+      throw createHttpError(404, "পোস্টটি খুজে পাওয়া যায় নি");
     }
 
     return res.status(200).send(appPostsDetails);
@@ -96,8 +101,7 @@ const appPostUserGetController = async (req, res, next) => {
     posts.reverse();
     return res.status(200).send(posts);
   } catch (error) {
-    console.log(error);
-    if (typeof res !== "undefined" && res && !res.headersSent) res.status(500).send({ success: false, message: "সার্ভারে সমস্যা হয়েছে, আবার চেষ্টা করুন" });
+    next(error);
   }
 };
 

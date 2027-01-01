@@ -1,16 +1,8 @@
 const { defaultNotificationImage } = require("../../secret");
-const admin = require("../../lib/firebaseAdmin");
-
 const { notification } = require("../../Dbconfig/DatabaseConfig");
+const { buildMessage, sendMessages } = require("../../lib/push");
 
-// ===========================================
-// FIREBASE ADMIN CONFIG
-// ===========================================
-
-// ===========================================
-// MAIN FUNCTION
-// ===========================================
-
+/** নিবন্ধিত সব ডিভাইসে একই বার্তা। কখনো throw করে না; ফল success ও গণনায়। */
 const sendPushNotification = async ({
   title = "Rupashi Bangla Club",
   description = "New Notification",
@@ -18,158 +10,23 @@ const sendPushNotification = async ({
   imageLink = defaultNotificationImage,
 }) => {
   try {
-    // ===========================================
-    // GET ALL TOKENS
-    // ===========================================
+    const rows = await notification.find({}, { projection: { token: 1 } }).toArray();
+    const tokens = [...new Set(rows.map((r) => r.token).filter(Boolean))];
+    if (!tokens.length) return { success: false, message: "No valid tokens found" };
 
-    const users = await notification.find({}).toArray();
-
-    if (!users.length) {
-      console.log("No notification tokens found");
-
-      return {
-        success: false,
-        message: "No users found",
-      };
-    }
-
-    // ===========================================
-    // FILTER TOKENS
-    // ===========================================
-
-    const tokens = users.map((user) => user.token).filter(Boolean);
-
-    if (!tokens.length) {
-      console.log("No valid tokens available");
-
-      return {
-        success: false,
-        message: "No valid tokens found",
-      };
-    }
-
-    // ===========================================
-    // FIREBASE MESSAGE
-    // ===========================================
-
-    const message = {
-      tokens,
-
-      notification: {
-        title,
-        body: description,
-        imageUrl: imageLink || undefined,
-      },
-
-      data: {
-        title: title || "",
-        description: description || "",
-        deepLink: deepLink || "",
-        imageLink: imageLink || "",
-      },
-
-      android: {
-        priority: "high",
-
-        notification: {
-          sound: "default",
-          channelId: "default",
-          imageUrl: imageLink || undefined,
-          icon: "https://i.postimg.cc/PqgR40MQ/Notification-App-Logo-(96-x-96-px)-(72-x-72-px)-(48-x-48-px).png",
-        },
-      },
-
-      apns: {
-        payload: {
-          aps: {
-            sound: "default",
-          },
-        },
-      },
-
-      webpush: {
-        notification: {
-          icon: "https://i.postimg.cc/PJz9NKYQ/Notification-App-Logo-(96-x-96-px).png",
-          badge:
-            "https://i.postimg.cc/PqgR40MQ/Notification-App-Logo-(96-x-96-px)-(72-x-72-px)-(48-x-48-px).png",
-        },
-        headers: {
-          image:
-            "https://i.postimg.cc/02PhhR1Z/Notification-App-Logo-(96-x-96-px)-(72-x-72-px).png",
-        },
-      },
-    };
-
-    // ===========================================
-    // SEND NOTIFICATION
-    // ===========================================
-
-    const response = await admin.messaging().sendEachForMulticast(message);
-
-    console.log(`Success: ${response.successCount}`);
-
-    console.log(`Failed: ${response.failureCount}`);
-
-    // ===========================================
-    // HANDLE INVALID TOKENS
-    // ===========================================
-
-    const invalidTokens = [];
-
-    response.responses.forEach((resp, index) => {
-      if (!resp.success) {
-        const errorCode = resp.error?.code;
-
-        console.log(`Token Error: ${tokens[index]}`, errorCode);
-
-        // Expired / Invalid Token
-        if (
-          errorCode === "messaging/registration-token-not-registered" ||
-          errorCode === "messaging/invalid-registration-token"
-        ) {
-          invalidTokens.push(tokens[index]);
-        }
-      }
-    });
-
-    // ===========================================
-    // DELETE INVALID TOKENS
-    // ===========================================
-
-    if (invalidTokens.length > 0) {
-      await notification.deleteMany({
-        token: {
-          $in: invalidTokens,
-        },
-      });
-
-      console.log(`${invalidTokens.length} invalid tokens removed`);
-    }
-
-    // ===========================================
-    // FINAL RESPONSE
-    // ===========================================
-
+    const { results, removed } = await sendMessages(tokens.map((token) => buildMessage({ token, title, body: description, deepLink, image: imageLink })));
+    const successCount = results.filter((r) => r.success).length;
     return {
-      success: true,
-      message: "Notification sent successfully",
-
+      success: successCount > 0,
+      message: successCount ? "Notification sent successfully" : "Failed to send notification",
       totalTokens: tokens.length,
-
-      successCount: response.successCount,
-
-      failureCount: response.failureCount,
-
-      invalidTokensRemoved: invalidTokens.length,
+      successCount,
+      failureCount: tokens.length - successCount,
+      invalidTokensRemoved: removed,
     };
   } catch (error) {
     console.error("Push Notification Error:", error);
-
-    return {
-      success: false,
-      message: "Failed to send notification",
-      error: error.message,
-    };
+    return { success: false, message: "Failed to send notification", error: error.message };
   }
 };
 

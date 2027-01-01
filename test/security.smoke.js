@@ -20,7 +20,7 @@ const ROOT = path.join(__dirname, "..");
   const sent = [];
   Object.defineProperty(admin, "messaging", { configurable: true, value: () => ({
     send: async (m) => { sent.push(m); return "id"; },
-    sendEachForMulticast: async (m) => { sent.push(m); return { successCount: m.tokens.length, failureCount: 0, responses: m.tokens.map(() => ({ success: true })) }; },
+    sendEach: async (list) => { sent.push(...list); return { responses: list.map(() => ({ success: true })) }; },
   }) });
   const { mongodbUrl } = require(path.join(ROOT, "src/secret"));
   if (mongodbUrl !== rs.getUri() || !/^mongodb:\/\/(127\.0\.0\.1|localhost)/.test(mongodbUrl)) {

@@ -83,6 +83,8 @@ const generatedDocuments = client.db("rbcDatabase").collection("generatedDocumen
 const customRoles = client.db("rbcDatabase").collection("customRoles");
 // Who did what and when (all changes by signed-in users).
 const auditLogs = client.db("rbcDatabase").collection("auditLogs");
+// অ্যাপের সেটিংস, যেমন সার্ভারের নতুন ঠিকানা (modules/serverAddress)
+const appSettings = client.db("rbcDatabase").collection("appSettings");
 
 async function ensureIndexes() {
   // পুরনো ভুল নিয়ম: প্রণামীর নাম সারা ডাটাবেজে একবারই রাখা যেত, ফলে নতুন বছরের তালিকায় একই মানুষের নাম যোগ করলে ত্রুটি হতো।
@@ -119,6 +121,7 @@ async function ensureIndexes() {
 module.exports = {
   client,
   customRoles,
+  appSettings,
   auditLogs,
   generatedDocuments,
   dueTransactions,

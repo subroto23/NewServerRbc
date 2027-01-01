@@ -74,6 +74,7 @@ const recordPayment = async ({ cadaId, amount, note, date, addToIncome, category
   }
 };
 
+// await করতে হয়: উত্তর চলে গেলে Vercel কাজ থামিয়ে দেয়, বার্তা আর যেত না
 const notify = (name, amount) =>
   sendPushNotification({
     title: `${name} পূজার প্রণামী প্রদান করেছেন`,
@@ -101,7 +102,7 @@ const addPayment = async (req, res, next) => {
     if (cada) await require("./campaigns").assertOpen(cada.campaignId);
     const extra = await holderSnapshot(cada?.campaignId, cleanText(req.body?.holder, 120) || req.user.name || req.user.email, input.amount);
     const payment = await recordPayment({ ...input, note: input.note || (minus ? "সংশোধন (বিয়োগ)" : ""), cadaId, user: req.user, extra });
-    if (!minus) notify(payment.name, payment.amount);
+    if (!minus) await notify(payment.name, payment.amount);
     return handleSuccess(res, {
       statusCode: 201,
       message: minus ? "বিয়োগ করা হয়েছে" : "জমা হয়েছে",

@@ -28,6 +28,7 @@ const AREAS = [
   [/^\/api\/v1\/present/, "প্রেজেন্টেশন"],
   [/^\/api\/v1\/funds/, "ইভেন্ট তহবিল"],
   [/^\/api\/v1\/trash/, "মুছে ফেলা তথ্য"],
+  [/^\/api\/v1\/server/, "সার্ভারের ঠিকানা"],
 ];
 // Finance-related areas: shown under "আর্থিক" in the log.
 const FINANCE = new Set(["আয়", "ব্যয়", "মাসিক চাঁদা", "বকেয়া", "পূজার প্রণামী", "পূজার হিসাব", "ইভেন্ট তহবিল"]);

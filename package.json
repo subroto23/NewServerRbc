@@ -5,7 +5,7 @@
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch index.js",
-    "test": "node test/api.smoke.js && node test/funds.smoke.js && node test/sheets.smoke.js && node test/security.smoke.js && node test/push.smoke.js && node test/server-address.smoke.js",
+    "test": "node -r ./test/noMail.js test/api.smoke.js && node -r ./test/noMail.js test/funds.smoke.js && node -r ./test/noMail.js test/sheets.smoke.js && node -r ./test/noMail.js test/security.smoke.js && node -r ./test/noMail.js test/push.smoke.js && node -r ./test/noMail.js test/server-address.smoke.js",
     "backup:sheets": "node scripts/backup-sheets.js",
     "backup:full": "node scripts/backup-full.js",
     "restore:full": "node scripts/restore-full.js"

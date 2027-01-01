@@ -166,7 +166,10 @@ const publicEvent = (e) => ({ _id: e._id, title: e.title, place: e.place || "", 
 const publicList = async (req, res, next) => {
   try {
     const events = (await Events.find({ visibility: "public", ...LIVE }).sort({ createdAt: -1 }).limit(200).toArray()).filter(isOpen);
-    const withRows = new Set((await Plans.distinct("eventId", { eventId: { $in: events.map((e) => e._id) }, shown: true, cancelled: { $ne: true } })).map(String));
+    const withRows = new Set((await Plans.aggregate([
+      { $match: { eventId: { $in: events.map((e) => e._id) }, shown: true, cancelled: { $ne: true } } },
+      { $group: { _id: "$eventId" } },
+    ]).toArray()).map((x) => String(x._id))); // distinct নয়: ডাটাবেজ সংযোগ apiStrict, তাতে distinct চলে না
     res.send({ success: true, payload: events.filter((e) => e.committee?.length || withRows.has(String(e._id))).map(publicEvent) });
   } catch (e) {
     next(e);

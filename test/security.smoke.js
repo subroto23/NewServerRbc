@@ -86,8 +86,21 @@ const ROOT = path.join(__dirname, "..");
   const c0 = (await db.postAppsCollection.findOne({ _id: new ObjectId(postId) })).comments[0];
   check("comment carries the account's name", r.s === 200 && c0.name === "user" && c0.comments === "ভালো" && c0.email === "user@rbc.com", c0);
   r = await call("POST", "/api/v1/app-comment/create-comment", { postId: "x" }, user); check("comment bad id -> 400", r.s === 400, r);
-  r = await call("POST", "/api/v1/google-meet", { title: "সভা", meetLink: "https://meet.google.com/a", meetingTime: "10", meetingDate: "2027-01-02" }, boss);
+  r = await call("POST", "/api/v1/google-meet", { title: "সভা", meetLink: "https://meet.google.com/a", meetingTime: "10", meetingDate: "2027-01-02", password: "s3" }, boss);
   check("meeting saved and answered once", r.s === 200 && r.data.success === true, r);
+  r = (await call("GET", "/api/v1/google-meet")).data.data;
+  check("guests get the meeting the app shows, without the password", r.title === "সভা" && r.meetLink && r.meetingTime && r.meetingDate && !("password" in r), r);
+  check("members do not get the password", !("password" in (await call("GET", "/api/v1/google-meet", null, mem)).data.data), {});
+  check("admin sees the password", (await call("GET", "/api/v1/google-meet", null, boss)).data.data.password === "s3", {});
+  await call("POST", "/api/v1/app-comment/create-reaction", { postId }, mem);
+  r = await call("POST", "/api/v1/app-comment/create-reaction", { postId }, user);
+  check("own like stays recognisable, others are hidden", r.s === 200 && r.data.likes.length === 2 && r.data.likes.includes("user@rbc.com") && !JSON.stringify(r.data).includes("mem@rbc.com"), r);
+  for (const url of ["/api/v1/app-posts", `/api/v1/app-posts/${postId}`]) {
+    r = await call("GET", url); const p = [].concat(r.data).find((x) => x._id === postId);
+    check(`${url.length > 20 ? "post" : "post list"} has no e-mail for guests, counts stay`, !JSON.stringify(r.data).includes("@rbc.com") && p.likes.length === 2 && p.comments[0].comments === "ভালো" && p.comments[0].name === "user", r.data);
+  }
+  check("signed-in list keeps my like", (await call("GET", "/api/v1/app-posts", null, mem)).data.find((x) => x._id === postId).likes.includes("mem@rbc.com"), {});
+  check("stored likes are unchanged", (await db.postAppsCollection.findOne({ _id: new ObjectId(postId) })).likes.join() === "mem@rbc.com,user@rbc.com", {});
 
   // খোলা তালিকায় ই-মেইল নেই
   await call("POST", "/api/news/create", { title: "খবর", details: "<p>আসল লেখা</p>" }, boss);

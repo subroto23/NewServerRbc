@@ -2,6 +2,7 @@ const createHttpError = require("http-errors");
 const { postAppsCollection } = require("../../Dbconfig/DatabaseConfig");
 const { ObjectId } = require("mongodb");
 const { cleanText } = require("../../lib/money");
+const publicPost = require("../../lib/publicPost");
 const sendPushNotification = require("../../Controller/Notification/pushNotification");
 
 const appPostCreateController = async (req, res, next) => {
@@ -55,7 +56,7 @@ const appPostAllGetController = async (req, res, next) => {
     if (!appPost) {
       throw createHttpError(404, "এই মুহুর্তে ডাটাবেজে কোনো পোস্ট নেই");
     }
-    return res.status(200).send(appPost);
+    return res.status(200).send(appPost.map((p) => publicPost(p, req.user?.email)));
   } catch (error) {
     next(error);
   }
@@ -72,7 +73,7 @@ const appPostIdBasedController = async (req, res, next) => {
       throw createHttpError(404, "পোস্টটি খুজে পাওয়া যায় নি");
     }
 
-    return res.status(200).send(appPostsDetails);
+    return res.status(200).send(publicPost(appPostsDetails, req.user?.email));
   } catch (error) {
     next(error);
   }
@@ -88,7 +89,7 @@ const appPostDeleteController = async (req, res, next) => {
     const deleteValue = await postAppsCollection.findOneAndDelete({
       _id: new ObjectId(id),
     });
-    return res.status(200).send(deleteValue);
+    return res.status(200).send(publicPost(deleteValue, email));
   } catch (error) {
     next(error);
   }
@@ -99,7 +100,7 @@ const appPostUserGetController = async (req, res, next) => {
     const email = req?.decoded?.email;
     const posts = await postAppsCollection.find({ email }).toArray();
     posts.reverse();
-    return res.status(200).send(posts);
+    return res.status(200).send(posts.map((p) => publicPost(p, email)));
   } catch (error) {
     next(error);
   }

@@ -1,6 +1,7 @@
 const createHttpError = require("http-errors");
 const { ObjectId } = require("mongodb");
 const { postAppsCollection } = require("../../Dbconfig/DatabaseConfig");
+const publicPost = require("../../lib/publicPost");
 const sendPushNotification = require("../../Controller/Notification/pushNotification");
 
 const appCommentPost = async (req, res, next) => {
@@ -91,7 +92,7 @@ const appReactionPost = async (req, res, next) => {
       _id: postObjectId,
     });
 
-    return res.status(200).json(updatedPostData);
+    return res.status(200).json(publicPost(updatedPostData, email));
   } catch (error) {
     console.error(error);
     next(createHttpError(500, "Internal server error."));

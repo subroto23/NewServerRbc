@@ -1,4 +1,6 @@
 const createHttpError = require("http-errors");
+const { ACCESS } = require("../../lib/roles");
+const { permits } = require("../../lib/permissions");
 const sendPushNotification = require("../../Controller/Notification/pushNotification");
 
 const {
@@ -127,9 +129,16 @@ const googleMeetGetController = async (
       );
     }
 
+    // পাসওয়ার্ড শুধু মিটিং যিনি পরিচালনা করেন তাঁর জন্য; অ্যাপ এটি দেখায় না
+    const manages =
+      req.user &&
+      (ACCESS.admin.includes(req.user.role) ||
+        permits(req.user.permissions || [], "POST", "/api/v1/google-meet"));
+    const { password, ...open } = meeting;
+
     return res.status(200).json({
       success: true,
-      data: meeting,
+      data: manages ? meeting : open,
     });
   } catch (error) {
     next(error);

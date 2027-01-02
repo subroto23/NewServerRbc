@@ -48,6 +48,9 @@ funds.get("/:id/entries", optionalAuth, c.listEntries);
 funds.post("/:id/entries", signedIn, writeLimiter, c.createEntry);
 funds.patch("/:id/entries/:eid", signedIn, writeLimiter, c.updateEntry);
 funds.delete("/:id/entries/:eid", signedIn, writeLimiter, c.removeEntry);
+// তালিকার বাইরে আগে লেখা চাঁদা/প্রণামী: দেখা ও প্রণামীর তালিকার নামে নেওয়া (ম্যানেজার)
+funds.get("/:id/unlisted", signedIn, c.unlisted);
+funds.post("/:id/entries/:eid/to-pronami", signedIn, writeLimiter, c.moveToPronami);
 funds.post("/:id/review", signedIn, writeLimiter, c.review);
 // একজনের হাতের টাকার বিবরণী (ম্যানেজার সবারটা, সহকারী নিজেরটা) ও ক্যাশ মেলানো (ম্যানেজার)
 funds.get("/:id/statement", signedIn, c.statement);

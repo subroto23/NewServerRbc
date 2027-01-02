@@ -12,7 +12,7 @@ const EARN_CATEGORIES = ["village", "rbc"];
  * income-table entry are written in one transaction: either both are saved
  * or neither is.
  */
-const recordPayment = async ({ cadaId, amount, note, date, addToIncome, category, user, fixedTk, extra = {} }) => {
+const recordPayment = async ({ cadaId, amount, note, date, addToIncome, category, user, fixedTk, extra = {}, alongside = null }) => {
   const session = client.startSession();
   try {
     let result;
@@ -67,6 +67,8 @@ const recordPayment = async ({ cadaId, amount, note, date, addToIncome, category
         createdAt: new Date(),
       };
       await cadaPayments.insertOne(result, { session });
+      // একই লেনদেনে আর যা বদলাবে (যেমন তহবিলের পুরোনো এন্ট্রি সরানো): কোনোটি আটকালে কিছুই লেখা হয় না
+      if (alongside) await alongside(session, paymentId);
     });
     return result;
   } finally {

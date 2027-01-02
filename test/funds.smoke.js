@@ -162,6 +162,22 @@ const ROOT = path.join(__dirname, "..");
     const fid = new (require("mongodb").ObjectId)(F.split("/").pop()); const col = db.client.db("rbcDatabase").collection("fundEntries");
     const old = (await col.insertOne({ eventId: fid, kind: "income", source: "pronami", amount: 70, party: "পুরনো", date: "2026-10-01", holder: "mgr", status: "approved", createdBy: { email: "mgr@rbc.com", name: "mgr" }, createdAt: new Date(), history: [] })).insertedId;
     r = await call("PATCH", `${F}/entries/${old}`, { amount: 80 }, mgr); check("old free-typed pronami still editable", r.s === 200 && r.data.payload.amount === 80, r);
+    { // তালিকার নামে নেওয়া: মোট ও হাতের টাকা একই, নামের জমা বাড়ে, দুবার নেওয়া যায় না
+      r = await call("GET", F, null, mgr); const was = r.data.payload; const hand = (o) => o.holders.find((h) => h.name === "mgr")?.balance;
+      r = await call("GET", `${F}/unlisted`, null, mgr); check("old entry listed as unlisted", r.data.payload.length === 1 && r.data.payload[0]._id === String(old), r.data);
+      r = await call("GET", `${F}/unlisted`, null, asst); check("assistant cannot list unlisted", r.s === 403, r);
+      r = await call("POST", `${F}/entries/${old}/to-pronami`, { pledgeId: String(ram) }, asst); check("assistant cannot move to list", r.s === 403, r);
+      r = await call("POST", `${F}/entries/${old}/to-pronami`, { pledgeId: String(fid) }, mgr); check("move needs a listed name", r.s === 404, r);
+      r = await call("POST", `${F}/entries/${guest}/to-pronami`, { pledgeId: String(ram) }, mgr); check("other income cannot move to list", r.s === 404, r);
+      const two = await Promise.all([1, 2].map(() => call("POST", `${F}/entries/${old}/to-pronami`, { pledgeId: String(ram) }, mgr)));
+      check("moved exactly once when pressed twice", two.filter((x) => x.s === 201).length === 1, two);
+      r = await call("GET", F, null, mgr); const now = r.data.payload;
+      check("income and hand unchanged by the move", now.totals.income === was.totals.income && hand(now) === hand(was), [was.totals, now.totals]);
+      check("name's paid grew by the amount", now.pledges.find((p) => p.name === "রাম").paid === 680, now.pledges);
+      r = await call("GET", `${F}/unlisted`, null, mgr); check("nothing left unlisted", r.data.payload.length === 0, r.data);
+      r = await call("POST", `${F}/restore`, { kind: "entry", rid: String(old) }, boss); check("moved entry cannot be restored (double count)", r.s === 409, r);
+      await db.cadaPayments.deleteOne({ cadaId: ram, movedFrom: old }); await db.Cada.updateOne({ _id: ram }, { $set: { paidTk: 600 } });
+    }
     await col.deleteOne({ _id: old });
     r = await call("PATCH", `${F}/entries/${guest}`, { source: "chada" }, mgr); check("other income cannot become free-typed chada", r.s === 400, r);
   }

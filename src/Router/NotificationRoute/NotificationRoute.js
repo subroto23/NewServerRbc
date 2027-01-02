@@ -21,6 +21,7 @@ const notificaionRoute = express.Router();
 notificaionRoute.get("/device/token", requireRole(ACCESS.admin), notificationGetController);
 // Apps register their push token right after install, before login.
 notificaionRoute.post("/notification", writeLimiter, optionalAuth, notificationPostController);
+notificaionRoute.post("/notification/release", writeLimiter, notificationPostController.releaseDevice);
 notificaionRoute.post("/chat/notification", VerifyToken, writeLimiter, chatNotificationController);
 
 // Scheduled jobs: vercel.json calls them (except month-due) with CRON_SECRET; an

@@ -52,7 +52,7 @@ const ROOT = path.join(__dirname, "..");
   const expense = (await call("POST", `${F}/entries`, mgr, { kind: "expense", amount: 5000, category: "প্রতিমা", party: "পাল" })).data.payload._id;
   const pending = (await call("POST", `${F}/entries`, asst, { kind: "expense", amount: 70, category: "ফুল" })).data.payload._id;
   await db.notification.insertMany([
-    { email: "mgr@rbc.com", token: "mgr-phone", verified: true }, { email: `${SECRET}@rbc.com`, token: "asker-phone", verified: true },
+    { email: "Mgr@rbc.com", token: "mgr-phone", verified: true }, { email: "asst@rbc.com", token: "asst-phone", verified: true }, { email: "boss@rbc.com", token: "boss-phone", verified: true }, { email: `${SECRET}@rbc.com`, token: "asker-phone", verified: true },
     { email: `${SECRET}@rbc.com`, token: "spy-phone", verified: false }, { email: "other@rbc.com", token: "other-phone", verified: true },
   ]);
   const ask = { kind: "claim", about: { type: "entry", id: expense }, text: "প্রতিমার দাম এত বেশি কেন?" };
@@ -67,7 +67,7 @@ const ROOT = path.join(__dirname, "..");
   check("viewer asks about one expense", r.s === 201 && r.data.payload.mine && r.data.payload.about.title === "প্রতিমা · পাল" && r.data.payload.about.amount === 5000, r);
   const id = r.data.payload._id;
   await settle();
-  check("team phone is told, without a name", pushes.length === 1 && pushes[0].token === "mgr-phone" && !leaks(pushes), pushes);
+  check("only the manager's phone is told, without a name", pushes.length === 1 && pushes[0].token === "mgr-phone" && !leaks(pushes), pushes);
 
   r = await call("GET", F, mgr); check("manager badge", r.data.payload.questions === 1 && !leaks(r.data), r.data.payload.questions);
   r = await call("GET", Q, other); check("another viewer sees nothing", r.s === 200 && r.data.payload.items.length === 0, r);
@@ -82,10 +82,27 @@ const ROOT = path.join(__dirname, "..");
   check("manager answers by name", r.s === 201 && r.data.payload.status === "answered" && r.data.payload.messages[1].by.role === "ম্যানেজার" && !leaks(r.data) && !JSON.stringify(r.data).includes("mgr@"), r.data);
   await settle();
   check("only the asker's verified phone is told", pushes.map((p) => p.token).join() === "asker-phone", pushes.map((p) => p.token));
+  check("the answer push opens this question, and its text does not say what was asked",
+    pushes[0].data.deepLink.endsWith(`/fund/${F.split("/").pop()}?question=${id}#questions`) && pushes[0].webpush.fcmOptions.link === pushes[0].data.deepLink
+    && pushes[0].notification.title && pushes[0].android.notification.visibility === "private" && !/প্রতিমা|পাল|আপনার/.test(JSON.stringify(pushes[0])), pushes[0]);
+  // লগআউটের পর ফোনটিতে আর কারো ব্যক্তিগত খবর যায় না; আবার লগইন করলে যায়
+  pushes.length = 0;
+  r = await call("POST", "/api/v1/notification/release", null, { token: "asker-phone" }); check("phone released at logout", r.s === 200, r);
+  await call("POST", `${Q}/${id}/messages`, mgr, { text: "আরেকটা কথা" }); await settle();
+  check("a released phone gets no answer", pushes.length === 0, pushes);
+  await call("POST", "/api/v1/notification", asker, { token: "asker-phone", email: `${SECRET}@rbc.com` });
+  await call("POST", `${Q}/${id}/messages`, mgr, { text: "শেষ কথা" }); await settle();
+  check("signing in again brings them back", pushes.map((p) => p.token).join() === "asker-phone", pushes);
+  // একই ফোনে অন্য কেউ লগইন করলে
+  pushes.length = 0;
+  await call("POST", "/api/v1/notification", other, { token: "asker-phone", email: "other@rbc.com" });
+  await call("POST", `${Q}/${id}/messages`, mgr, { text: "আবার" }); await settle();
+  check("the next person on the same phone gets nothing", pushes.length === 0, pushes);
+  await call("POST", "/api/v1/notification", asker, { token: "asker-phone", email: `${SECRET}@rbc.com` });
   r = await call("GET", F, asker); check("asker badge", r.data.payload.questions === 1, r.data.payload.questions);
   r = await call("PATCH", `${Q}/${id}`, asker, { seen: true }); check("seen clears unread", r.data.payload.unread === false && r.data.payload.status === "answered", r);
   r = await call("GET", F, asker); check("asker badge cleared", r.data.payload.questions === 0, r.data.payload.questions);
-  r = await call("POST", `${Q}/${id}/messages`, asker, { text: "রশিদটা দেখান" }); check("asker writes again, waiting", r.data.payload.status === "waiting" && !r.data.payload.messages[2].by, r);
+  r = await call("POST", `${Q}/${id}/messages`, asker, { text: "রশিদটা দেখান" }); check("asker writes again, waiting", r.data.payload.status === "waiting" && !r.data.payload.messages.at(-1).by, r);
 
   // হিসাব পরে বদলালে বোঝা যায়
   await call("PATCH", `${F}/entries/${expense}`, mgr, { amount: 4500 });
@@ -95,7 +112,7 @@ const ROOT = path.join(__dirname, "..");
 
   // অনুষ্ঠান শেষ ও হিসাব বন্ধের পরও জবাবদিহি চলে
   await call("PATCH", F, boss, { endDate: "2020-01-01", status: "closed" });
-  r = await call("POST", `${Q}/${id}/messages`, asst, { text: "এই যে রশিদ" }); check("team answers after the event is over", r.s === 201 && r.data.payload.messages[3].by.role === "সহকারী ম্যানেজার", r);
+  r = await call("POST", `${Q}/${id}/messages`, asst, { text: "এই যে রশিদ" }); check("team answers after the event is over", r.s === 201 && r.data.payload.messages.at(-1).by.role === "সহকারী ম্যানেজার", r);
   r = await call("PATCH", `${Q}/${id}`, asker, { closed: true }); check("asker closes", r.data.payload.status === "closed", r);
   r = await call("POST", `${Q}/${id}/messages`, mgr, { text: "আরও" }); check("team cannot write after closing", r.s === 409, r);
 

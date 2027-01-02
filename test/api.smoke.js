@@ -287,6 +287,34 @@ const ROOT = path.join(__dirname, "..");
     r = await call("PUT", `/title/heading/update/${last._id}`, { title: "y" }, memTok); check("update permission allows edit", r.s < 300, r);
     r = await call("PATCH", `/api/auth/user/update/${member._id}`, { permissions: ["finance.add-earn"] }, adminTok);
     check("old-style keys are converted", (await db.authUser.findOne({ email: "member@rbc.com" })).permissions.includes("earns:delete"), {});
+
+    // An ordinary user given the notice tool gets notices only
+    await call("POST", "/api/auth/create", {}, "plain@rbc.com");
+    const plainTok = (await call("POST", "/api/auth/create", {}, "plain@rbc.com")).data;
+    const plainId = (await db.authUser.findOne({ email: "plain@rbc.com" }))._id;
+    const grant = (permissions) => call("PATCH", `/api/auth/user/update/${plainId}`, { permissions }, adminTok);
+    const docs = {};
+    for (const type of ["notice", "payslip", "report"]) docs[type] = (await call("POST", "/api/v1/documents", { type, title: `t ${type}` }, adminTok)).data.payload._id;
+    const get = (p) => call("GET", `/api/v1/documents${p}`, null, plainTok), save = (type) => call("POST", "/api/v1/documents", { type, title: "x" }, plainTok);
+    r = await get(""); check("plain user: no documents", r.s === 403, r);
+    await grant(["documents:read", "documents:create"]);
+    r = await get(""); check("notice user: list has only notices", r.s === 200 && r.data.payload.items.length > 0 && r.data.payload.items.every((d) => d.type === "notice") && Object.keys(r.data.payload.counts).join() === "notice", r);
+    r = await get("?export=1&type=payslip"); check("notice user: asking for receipts gives none", r.s === 200 && r.data.payload.items.length === 0, r);
+    r = await get("?type=report&page=1"); check("notice user: asking for reports gives none", r.s === 200 && r.data.payload.total === 0, r);
+    r = await get(`/${docs.notice}`); check("notice user: opens a notice", r.s === 200, r);
+    for (const type of ["payslip", "report"]) { r = await get(`/${docs[type]}`); check(`notice user: cannot open a ${type} by address`, r.s === 403, r); }
+    r = await save("notice"); check("notice user: saves a notice", r.s === 201, r);
+    r = await save("payslip"); check("notice user: cannot make a receipt", r.s === 403, r);
+    r = await call("GET", "/api/auth/user", null, plainTok); check("notice user: no member list with phones", r.s === 403, r);
+    await grant(["receipts:read", "receipts:create"]);
+    r = await get(""); check("receipt user: only receipts", r.s === 200 && r.data.payload.items.length > 0 && r.data.payload.items.every((d) => d.type === "payslip"), r);
+    r = await save("payslip"); check("receipt user: saves a receipt", r.s === 201, r);
+    r = await save("notice"); check("receipt user: no notice", r.s === 403, r);
+    await grant(["monthly:create"]);
+    r = await save("payslip"); check("subscription collector: receipt copy is kept", r.s === 201, r);
+    r = await get(""); check("subscription collector: cannot read documents", r.s === 403, r);
+    r = await get.call(null, `/${docs.payslip}`); check("subscription collector: cannot open a receipt", r.s === 403, r);
+    await grant([]);
     r = await call("PATCH", `/api/auth/user/update/${member._id}`, { permissions: [] }, adminTok);
 
     // activity log

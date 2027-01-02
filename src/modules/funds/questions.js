@@ -122,11 +122,13 @@ const answer = async (res, event, id, asker, status = 200) => {
 };
 
 // ---------- ফোনে জানানো ----------
-const tell = (emails, event, title, body) => {
+/** অ্যাপ বা ব্রাউজার বন্ধ থাকলেও ফোন নিজে দেখায়; চাপলে ঠিক প্রশ্নটি খোলে (#questions শেষে: অ্যাপের আগের সংস্করণ শুধু সেটি বোঝে)। */
+const tell = (emails, event, q, title, body) => {
   const work = (async () => {
-    const rows = await notification.find({ email: { $in: emails }, verified: true }, { projection: { token: 1 } }).toArray();
+    // পুরনো কিছু অ্যাকাউন্টের ইমেইলে বড় হাতের অক্ষর আছে
+    const rows = await notification.find({ email: { $in: emails }, verified: true }, { projection: { token: 1 }, collation: { locale: "en", strength: 2 } }).toArray();
     const tokens = [...new Set(rows.map((r) => r.token).filter(Boolean))];
-    if (tokens.length) await sendMessages(tokens.map((token) => buildMessage({ token, title, body, deepLink: `${clientUrl}/fund/${event._id}#questions` })));
+    if (tokens.length) await sendMessages(tokens.map((token) => buildMessage({ token, title, body, tag: `question-${q._id}`, personal: true, deepLink: `${clientUrl}/fund/${event._id}?question=${q._id}#questions` })));
   })().catch((e) => console.error("question push:", e.message));
   try {
     globalThis[Symbol.for("@vercel/request-context")]?.get?.()?.waitUntil?.(work);
@@ -134,9 +136,13 @@ const tell = (emails, event, title, body) => {
     /* লোকাল সার্ভারে দরকার নেই */
   }
 };
-/** প্রশ্নকারী টিমের হলে তাঁকেও পাঠানো হয়: তিনি একা না পেলে বাকিরা মিলিয়ে বুঝে ফেলতেন। */
-const tellTeam = (event, title, q) =>
-  tell([...(event.managers || []), ...(event.assistants || [])].map((p) => p.email), event, title, `${event.title} · ${q.about.title}`);
+/**
+ * নতুন প্রশ্নের খবর যায় শুধু ম্যানেজারের ফোনে; সহকারীরা তহবিল খুললে দেখেন ও জবাব দিতে পারেন।
+ * ম্যানেজার নিজেই প্রশ্নকারী হলে তাঁকেও পাঠানো হয়: তিনি একা না পেলে অন্য ম্যানেজাররা মিলিয়ে বুঝে ফেলতেন।
+ */
+const tellManagers = (event, title, q) => tell((event.managers || []).map((p) => p.email), event, q, title, `${event.title} · ${q.about.title}`);
+/** পাশের কেউ পর্দা দেখলেও যেন না বোঝেন এই ফোনের মালিক কী নিয়ে প্রশ্ন করেছেন, তাই প্রসঙ্গ লেখা থাকে না। */
+const tellAsker = (event, asker, q, role) => tell([asker.email], event, q, `${role} প্রশ্নের জবাব দিয়েছেন`, `${event.title} · দেখতে চাপুন`);
 
 // ---------- রুট ----------
 /** এই রুটের কিছু কার্যক্রমের লগে যায় না (কে প্রশ্ন করলেন তা লগ দেখে জানা যেত)। */
@@ -178,7 +184,7 @@ const create = async (req, res, next) => {
     await Askers.insertOne(asker);
     const q = { _id, eventId: event._id, kind: b.kind, about, status: "waiting", messages: [{ side: "asker", text, at: now }], answeredAt: null, createdAt: now, updatedAt: now };
     await Questions.insertOne(q);
-    tellTeam(event, b.kind === "claim" ? "হিসাব নিয়ে আপত্তি এসেছে" : "হিসাব নিয়ে প্রশ্ন এসেছে", q);
+    tellManagers(event, b.kind === "claim" ? "হিসাব নিয়ে আপত্তি এসেছে" : "হিসাব নিয়ে প্রশ্ন এসেছে", q);
     await answer(res, event, _id, asker, 201);
   } catch (e) {
     next(e);
@@ -194,14 +200,14 @@ const reply = async (req, res, next) => {
     const at = new Date();
     if (asker) {
       await Questions.updateOne({ _id: q._id }, { $push: { messages: { side: "asker", text, at } }, $set: { status: "waiting", updatedAt: at } });
-      tellTeam(event, "প্রশ্নকারী আবার লিখেছেন", q);
+      tellManagers(event, "প্রশ্নকারী আবার লিখেছেন", q);
     } else {
       const email = mailOf(req.user);
       const by = { email, name: req.user.name || "টিম", role: roleName(event, email) };
       const r = await Questions.updateOne({ _id: q._id, status: { $ne: "closed" } }, { $push: { messages: { side: "team", text, at, by } }, $set: { status: "answered", answeredAt: at, updatedAt: at } });
       if (!r.matchedCount) throw createHttpError(409, "প্রশ্নকারী উত্তর পেয়ে এটি শেষ করেছেন");
       const owner = await Askers.findOne({ _id: q._id });
-      if (owner) tell([owner.email], event, "আপনার প্রশ্নের জবাব এসেছে", `${event.title} · ${q.about.title}`);
+      if (owner) tellAsker(event, owner, q, by.role);
     }
     await answer(res, event, q._id, asker, 201);
   } catch (e) {

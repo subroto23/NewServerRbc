@@ -1,6 +1,7 @@
 const { ObjectId } = require("mongodb");
 const { handleSuccess } = require("../../Services/SuccessError");
 const { NewsModel } = require("../../Dbconfig/DatabaseConfig");
+const cleanHtml = require("../../lib/cleanHtml");
 const { keepVersion } = require("../../modules/trash/store");
 
 const newsUpdateController = async (req, res, next) => {
@@ -15,7 +16,7 @@ const newsUpdateController = async (req, res, next) => {
     const isUrl = (v) => typeof v === "string" && /^https?:\/\//.test(v);
     const fields = { updatedAt: new Date() };
     if (typeof title === "string" && title.trim()) fields.title = title.trim();
-    if (typeof details === "string") fields.details = details;
+    if (typeof details === "string") fields.details = cleanHtml(details);
     // A new picture chosen in the editor (it used to be dropped silently).
     if (isUrl(image)) fields.image = image;
     if (isUrl(metaImage)) fields.metaImage = metaImage;

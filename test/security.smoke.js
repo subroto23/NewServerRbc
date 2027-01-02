@@ -111,6 +111,19 @@ const ROOT = path.join(__dirname, "..");
   check("events have no e-mail", !("email" in (await call("GET", "/events")).data.payload.event[0]), {});
   r = await call("GET", "/api/news/aaaaaaaaaaaaaaaaaaaaaaaa"); check("unknown news -> 404", r.s === 404, r);
 
+  // সরাসরি HTML কোড: সাজানো থাকে, স্ক্রিপ্ট থাকে না (নতুন ও সম্পাদনা দুটোতেই)
+  const code = '<h2 style="color:#c00;background:linear-gradient(90deg, #fff, #eee);position:fixed" onclick="x()">শিরোনাম</h2><script>alert(1)</script><img src="https://i.ibb.co/a.jpg" onerror="x()"><a href="javascript:x()">ক</a><table><tr><td colspan="2">ঘর</td></tr></table><iframe src="https://evil.example/"></iframe><iframe src="https://www.youtube.com/embed/abc"></iframe>';
+  const safe = (d) => !/script|onclick|onerror|position|evil/.test(d) && d.includes("color:#c00") && d.includes("linear-gradient") && d.includes('colspan="2"') && d.includes("youtube.com/embed/abc") && d.includes("i.ibb.co/a.jpg");
+  r = await call("POST", "/api/news/create", { title: "কোড", details: code }, boss);
+  const coded = r.data.payload.publishNews.insertedId;
+  let saved = (await call("GET", `/api/news/${coded}`)).data.payload.newsDetails.details;
+  check("new post keeps HTML, drops scripts", safe(saved), saved);
+  await db.NewsModel.updateOne({ _id: new ObjectId(coded) }, { $set: { details: "x" } });
+  r = await call("PUT", `/api/news/update/${coded}`, { details: code }, boss);
+  saved = (await call("GET", `/api/news/${coded}`)).data.payload.newsDetails.details;
+  check("edited post keeps HTML, drops scripts", r.s < 300 && safe(saved), saved);
+  await db.NewsModel.deleteOne({ _id: new ObjectId(coded) });
+
   // গ্রামবাসী
   const person = { name: "রহিম", gender: "Male", mobile: "017", nid: "12345" };
   const pid = (await call("POST", "/api/v1/village-people", person, boss)).data.insertedId;

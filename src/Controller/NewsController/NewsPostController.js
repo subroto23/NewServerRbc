@@ -2,6 +2,7 @@ const { clientUrl } = require("../../secret");
 const createHttpError = require("http-errors");
 const { handleSuccess } = require("../../Services/SuccessError");
 const { NewsModel } = require("../../Dbconfig/DatabaseConfig");
+const cleanHtml = require("../../lib/cleanHtml");
 const sendPushNotification = require("../Notification/pushNotification");
 
 const newsPostController = async (req, res, next) => {
@@ -10,7 +11,8 @@ const newsPostController = async (req, res, next) => {
     if (!email) {
       return res.status(401).send({ success: false, message: "অনুমতি নেই বা তথ্য অসম্পূর্ণ" });
     }
-    const { title, details, image, createdBy, metaImage } = req.body;
+    const { title, image, createdBy, metaImage } = req.body;
+    const details = cleanHtml(req.body.details);
     const dataValues = {
       date: new Date(),
       title,

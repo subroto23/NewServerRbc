@@ -30,8 +30,11 @@ const plain = (value, max) => {
 // ছবি শুধু ছোট https ঠিকানা হলে; data: URL বা অনেক লম্বা ঠিকানায় পুরো বার্তাই আটকে যেত
 const imageUrl = (value) => (typeof value === "string" && /^https:\/\//.test(value) && value.length <= 500 ? value : "");
 
-/** একটি ডিভাইসের FCM বার্তা। */
-const buildMessage = ({ token, title, body, deepLink = "", image = "" }) => {
+/**
+ * একটি ডিভাইসের FCM বার্তা। tag: একই tag-এর নতুন বার্তা আগেরটির জায়গায় বসে, জমে না।
+ * personal: যে ফোনে লক থাকা অবস্থায় ব্যক্তিগত লেখা লুকানো, সেখানে লেখাটি ঢাকা থাকে।
+ */
+const buildMessage = ({ token, title, body, deepLink = "", image = "", tag = "", personal = false }) => {
   const t = plain(title, MAX_TITLE) || "রূপসী বাংলা ক্লাব";
   const b = plain(body, MAX_BODY);
   const img = imageUrl(image);
@@ -39,11 +42,11 @@ const buildMessage = ({ token, title, body, deepLink = "", image = "" }) => {
     token,
     notification: { title: t, body: b, ...(img ? { imageUrl: img } : {}) },
     data: { title: t, description: b, deepLink: deepLink || "", imageLink: img },
-    android: { priority: "high", notification: { sound: "default", channelId: APP_CHANNEL } },
+    android: { priority: "high", notification: { sound: "default", channelId: APP_CHANNEL, ...(tag ? { tag } : {}), ...(personal ? { visibility: "private" } : {}) } },
     apns: { payload: { aps: { sound: "default" } } },
     webpush: {
       headers: { Urgency: "high" },
-      notification: { icon: ICON, badge: BADGE },
+      notification: { icon: ICON, badge: BADGE, ...(tag ? { tag, renotify: true } : {}) },
       fcmOptions: { link: /^https:\/\//.test(deepLink) ? deepLink : clientUrl },
     },
   };

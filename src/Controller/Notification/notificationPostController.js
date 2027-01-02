@@ -42,4 +42,20 @@ const notificationPostController = async (req, res, next) => {
   }
 };
 
+/**
+ * POST /api/v1/notification/release { token } — লগআউটের পর। সবার জন্য পাঠানো খবর আগের মতোই আসে, কিন্তু কারো
+ * ব্যক্তিগত খবর (যেমন প্রশ্নের জবাব) এই ফোনে আর আসে না। আবার লগইন করলে ফোনটি নিজে থেকে যাচাই হয়।
+ */
+const releaseDevice = async (req, res, next) => {
+  try {
+    const token = text(req.body?.token, 4096);
+    if (!token) throw createHttpError(400, "Token is required");
+    await notification.updateOne({ token }, { $set: { verified: false, updatedAt: new Date() } });
+    return res.json({ success: true });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = notificationPostController;
+module.exports.releaseDevice = releaseDevice;

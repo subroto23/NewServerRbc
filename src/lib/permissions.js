@@ -12,6 +12,8 @@ const ACTIONS = ["read", "create", "update", "delete"];
 const ACTION_LABELS = { read: "দেখা", create: "যোগ", update: "এডিট", delete: "মোছা" };
 
 const ID = "[a-f0-9]{24}";
+const DOCS_READ = [["GET", /^\/api\/v1\/documents(\/[a-f0-9]{24})?$/]];
+const DOCS_CREATE = [["POST", /^\/api\/v1\/documents$/]];
 const RESOURCES = [
   // আয়-ব্যয়
   {
@@ -46,7 +48,8 @@ const RESOURCES = [
     key: "monthly", group: "বকেয়া ও মাসিক চাঁদা", label: "মাসিক চাঁদা (সবার)",
     api: {
       read: [["GET", /^\/api\/month\/cada\/admin$/], ["GET", /^\/api\/auth\/user$/]],
-      create: [["POST", /^\/api\/month\/cada\/create$/]],
+      // চাঁদা জমার পর যে রশিদ তৈরি হয়, তার কপি রাখা
+      create: [["POST", /^\/api\/month\/cada\/create$/], ...DOCS_CREATE],
     },
   },
   {
@@ -102,13 +105,11 @@ const RESOURCES = [
   },
 
   // টুলস
-  {
-    key: "documents", group: "অন্যান্য টুলস", label: "নোটিশ, রশিদ ও সংরক্ষিত ডকুমেন্ট",
-    api: {
-      read: [["GET", /^\/api\/v1\/documents(\/[a-f0-9]{24})?$/]],
-      create: [["POST", /^\/api\/v1\/documents$/], ["GET", /^\/api\/auth\/user$/]],
-    },
-  },
+  // তিন ধরনের ডকুমেন্ট একই রুটে থাকে; কোন ধরনটি কার জন্য খোলা, তা documents/controller.js ঠিক করে।
+  // "documents" আগে তিনটিই খুলত, এখন শুধু নোটিশ: রশিদ ও রিপোর্টে টাকার হিসাব থাকে, তাই আলাদা টিক লাগে।
+  { key: "documents", group: "অন্যান্য টুলস", label: "নোটিশ ও প্যাড", api: { read: DOCS_READ, create: DOCS_CREATE } },
+  { key: "receipts", group: "অন্যান্য টুলস", label: "টাকার রশিদ", api: { read: DOCS_READ, create: DOCS_CREATE } },
+  { key: "reports", group: "অন্যান্য টুলস", label: "সংরক্ষিত রিপোর্ট", api: { read: DOCS_READ } },
   { key: "links", group: "অন্যান্য টুলস", label: "পুরনো টুলসের লিংক", api: { read: [] } },
 
   // সাইট সেটিংস
@@ -149,7 +150,7 @@ const LEGACY = {
   "members.villagers": ["villagers:read", "villagers:create", "villagers:update", "villagers:delete"],
   "members.messages": ["messages:read", "messages:create"],
   "tools.notice": ["documents:create"],
-  "tools.payslip": ["documents:create"],
+  "tools.payslip": ["receipts:create"],
   "tools.history": ["documents:read"],
   "tools.links": ["links:read"],
   "settings.banners": ["banners:create", "banners:delete"],

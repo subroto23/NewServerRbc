@@ -20,7 +20,8 @@ const DELAY_MS = Number(process.env.SHEETS_DELAY_MS) || 1500;
 const RETRY_FULL_MS = 60 * 60 * 1000;
 const META_DB = "rbcDatabase";
 // এগুলোর ট্যাব হালনাগাদ হয়, কিন্তু খাতায় আলাদা লাইন লাগে না (অন্য কাজের সাথেই লেখা হয়)
-const NO_JOURNAL = new Set(["auditLogs"]);
+// fundQuestions: খাতায় লেখকের নাম ওঠে, কিন্তু প্রশ্নকারীর পরিচয় গোপন (funds/questions.js)
+const NO_JOURNAL = new Set(["auditLogs", "fundQuestions"]);
 const ACTIONS = {
   insertOne: "যোগ", insertMany: "যোগ",
   updateOne: "বদল", updateMany: "বদল", replaceOne: "বদল", findOneAndUpdate: "বদল", findOneAndReplace: "বদল",

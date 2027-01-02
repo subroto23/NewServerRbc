@@ -628,15 +628,16 @@ const overview = async (req, res, next) => {
   try {
     const { event: raw, me } = await needView(req);
     // সব পড়া একসাথে (একটির পর একটি নয়), তাই উত্তর আসে দ্রুত
-    const [event, entries, items, pledges, linked, pending] = await Promise.all([
+    const [event, entries, items, pledges, linked, pending, questions] = await Promise.all([
       freshTeam(raw),
       Entries.find({ eventId: raw._id, status: "approved", ...LIVE }).toArray(),
       Items.find({ eventId: raw._id, removed: { $ne: true } }).sort({ order: 1, createdAt: 1 }).toArray(),
       Pledges.find({ eventId: raw._id, ...LIVE }).sort({ name: 1 }).toArray(),
       linkedPronami(raw),
       me.member ? Entries.countDocuments({ eventId: raw._id, status: "pending", ...LIVE }) : 0,
+      require("./questions").badge(raw, req.user, me),
     ]);
-    res.send({ success: true, payload: buildOverview(event, me, entries, items, pledges, linked, pending) });
+    res.send({ success: true, payload: { ...buildOverview(event, me, entries, items, pledges, linked, pending), questions } });
   } catch (e) {
     next(e);
   }
@@ -1769,5 +1770,5 @@ module.exports = {
   statement,
   cashCheck,
   // আয়োজন (plan.js) একই নিয়মে চলে
-  helpers: { Events, LIVE, s, money, oid, today, who, diff, trace, safeHistory, needView, needMember, needManager },
+  helpers: { Events, LIVE, s, money, oid, today, who, diff, trace, safeHistory, needView, needMember, needManager, lineTitle },
 };

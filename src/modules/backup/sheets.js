@@ -53,6 +53,7 @@ const TITLES = {
   fundItems: "তহবিল - ফর্দ",
   fundPledges: "তহবিল - ধার্য চাঁদা",
   fundPlans: "তহবিল - আয়োজন",
+  fundQuestions: "তহবিল - প্রশ্ন ও জবাব",
   fundCatalog: "তৈরি ফর্দের তালিকা",
   generatedDocuments: "তৈরি করা নথি",
   auditLogs: "কার্যক্রমের লগ",
@@ -65,7 +66,7 @@ const TITLES = {
   googleMeetLink: "গুগল মিট",
 };
 // সূচিতে আগে আসবে হিসাবের কালেকশন
-const ORDER = ["earns", "spend", "dues", "dueTransactions", "cadas", "cadaPayments", "pronamiCampaigns", "monthcada", "fundEvents", "fundEntries", "fundItems", "fundPledges", "fundPlans", "fundCatalog", "users", "auth", "villagePeople"];
+const ORDER = ["earns", "spend", "dues", "dueTransactions", "cadas", "cadaPayments", "pronamiCampaigns", "monthcada", "fundEvents", "fundEntries", "fundItems", "fundPledges", "fundPlans", "fundQuestions", "fundCatalog", "users", "auth", "villagePeople"];
 const INDEX = "সূচি";
 const JOURNAL = "পরিবর্তনের খাতা";
 const JOURNAL_HEAD = ["সময় (ঢাকা)", "কে", "ইমেইল", "কোথায়", "কী হলো", "কয়টি", "আইডি"];

@@ -1394,6 +1394,67 @@ const payPledge = async (req, res, next) => {
   }
 };
 
+/** প্রণামীর তালিকা যুক্ত তহবিলে তালিকার বাইরে আগে লেখা, অনুমোদিত চাঁদা ও প্রণামী। */
+const unlistedFilter = (event) => ({ eventId: event._id, kind: "income", source: { $in: LISTED }, pledgeId: null, status: "approved", ...LIVE });
+
+/** GET /funds/:id/unlisted — এমন এন্ট্রিগুলো (ম্যানেজার)। */
+const unlisted = async (req, res, next) => {
+  try {
+    const { event } = await needManager(req);
+    const rows = event.campaignId
+      ? await Entries.find(unlistedFilter(event), { projection: { amount: 1, date: 1, party: 1, note: 1, holder: 1, source: 1, sourceLabel: 1, method: 1 } }).sort({ date: -1, createdAt: -1 }).limit(500).toArray()
+      : [];
+    res.send({ success: true, payload: rows });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/**
+ * POST /funds/:id/entries/:eid/to-pronami { pledgeId } — আগে আলাদা লেখা একটি চাঁদা/প্রণামী তালিকার নামে জমা হিসেবে নেওয়া (ম্যানেজার)।
+ * টাকা, তারিখ, মাধ্যম ও কার হাতে একই থাকে, তাই তহবিলের মোট বদলায় না। জমা লেখা ও এন্ট্রি সরানো এক লেনদেনে:
+ * হয় দুটোই হয়, নয় কোনোটিই নয়; একই এন্ট্রি দুবার নেওয়া যায় না।
+ */
+const moveToPronami = async (req, res, next) => {
+  try {
+    const { event } = await needManager(req);
+    if (!event.campaignId) throw createHttpError(400, "এই তহবিলে প্রণামীর তালিকা যুক্ত নেই");
+    const eid = oid(req.params.eid);
+    const entry = eid && (await Entries.findOne({ _id: eid, ...unlistedFilter(event) }));
+    if (!entry) throw createHttpError(404, "লেখাটি পাওয়া যায়নি, অথবা আগেই তালিকায় নেওয়া হয়েছে");
+    const pid = oid(String(req.body?.pledgeId || ""));
+    const cada = pid && (await Cada.findOne({ _id: pid, campaignId: event.campaignId }, { projection: { name: 1 } }));
+    if (!cada) throw createHttpError(404, "নামটি প্রণামীর তালিকায় পাওয়া যায়নি");
+    await Pronami.assertOpen(event.campaignId);
+    // খালি থাকলে খালিই রাখা হয় ("নির্দিষ্ট নয়"), যাতে কারো হাতের টাকা না বদলায়
+    const holder = entry.holder || "নির্দিষ্ট নয়";
+    const hand = await holderCash(event, holder);
+    const p = await ledger.recordPayment({
+      cadaId: pid,
+      amount: entry.amount,
+      note: entry.note || "",
+      date: entry.date,
+      addToIncome: false,
+      category: "village",
+      user: { email: req.user.email, name: req.user.name || req.user.email },
+      extra: { holder, fundId: event._id, holderBefore: Math.round((hand - entry.amount) * 100) / 100, holderAfter: hand, method: entry.method || "cash", movedFrom: entry._id },
+      alongside: async (session, paymentId) => {
+        // updatedAt ও পরিমাণ মেলানো: মাঝখানে কেউ বদলে ফেললে পুরোনো অঙ্ক জমা হয় না
+        const r = await Entries.updateOne(
+          { _id: entry._id, ...unlistedFilter(event), amount: entry.amount, holder: entry.holder, date: entry.date },
+          { $set: { ...gone(req), movedTo: paymentId }, $push: { history: trace(req, "delete", [], `প্রণামীর তালিকায় ${cada.name}-এর জমা হিসেবে নেওয়া হয়েছে`) } },
+          { session },
+        );
+        if (!r.modifiedCount) throw createHttpError(409, "লেখাটি এইমাত্র বদলেছে; আবার দেখে নিন");
+      },
+    });
+    req.audit = { before: entry, after: p, note: `আলাদা লেখা চাঁদা প্রণামীর তালিকায় নেওয়া: ${cada.name}` };
+    res.status(201).send({ success: true, payload: p });
+  } catch (e) {
+    next(e);
+  }
+};
+
 /** GET /funds/:id/pledges/:pid/receipt?pay=ID — জমার রশিদ (টিম)। */
 const pledgeReceipt = async (req, res, next) => {
   try {
@@ -1658,6 +1719,7 @@ const restore = async (req, res, next) => {
     if (!Col) throw createHttpError(400, "কী ফিরিয়ে আনবেন, বোঝা যায়নি");
     const doc = await Col.findOne({ _id: rid, eventId: event._id, deleted: true, purged: { $ne: true } });
     if (!doc) throw createHttpError(404, "মুছে ফেলা তালিকায় পাওয়া যায়নি");
+    if (kind === "entry" && doc.movedTo) throw createHttpError(409, "এই টাকা প্রণামীর তালিকায় জমা হিসেবে আছে; ফিরিয়ে আনলে দুবার ধরা হবে");
     if (kind === "entry" && doc.advanceId && !(await Entries.findOne({ _id: doc.advanceId, ...LIVE }))) throw createHttpError(409, "যে অগ্রিম থেকে এই খরচ, সেটি মুছে ফেলা আছে; আগে সেটি ফিরিয়ে আনুন");
     await Col.updateOne({ _id: rid }, { $unset: back, $push: { history: note } });
     res.send({ success: true, payload: { _id: rid } });
@@ -1700,7 +1762,7 @@ module.exports = {
   catalog, catalogAdd, catalogEdit, catalogRemove, catalogGroup, findPeople,
   createPledge, updatePledge,
   setHidden, removeEvent, removeEntry, removePledge, trashEvents, trash, restore, purge,
-  payPledge, linkPronami, pronamiShow, unlinkPronami,
+  payPledge, unlisted, moveToPronami, linkPronami, pronamiShow, unlinkPronami,
   computeTotals,
   buildStatement,
   statementAccess,

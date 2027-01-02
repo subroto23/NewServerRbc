@@ -69,6 +69,7 @@ const auditTrail = (req, res, next) => {
   const started = Date.now();
   res.on("finish", () => {
     if (!req.user) return; // anonymous / cron requests are not user actions
+    if (req.noAudit) return; // the route keeps its own record (funds/questions.js)
     const area = (AREAS.find(([re]) => re.test(path)) || [null, "অন্যান্য"])[1];
     const id = path.match(/[a-f0-9]{24}/)?.[0] || null;
     const entry = {

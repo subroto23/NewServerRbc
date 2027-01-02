@@ -1,6 +1,7 @@
 const express = require("express");
 const c = require("./controller");
 const plan = require("./plan");
+const q = require("./questions");
 const VerifyToken = require("../../../Middleware/verifyToken");
 const requireRole = require("../../../Middleware/requireRole");
 const { writeLimiter } = require("../../../Middleware/security");
@@ -62,6 +63,13 @@ funds.get("/:id/plan", optionalAuth, plan.listPlan);
 funds.post("/:id/plan", signedIn, writeLimiter, plan.createPlan);
 funds.patch("/:id/plan/:rid", signedIn, writeLimiter, plan.updatePlan);
 funds.patch("/:id/plan-public", signedIn, writeLimiter, plan.setPublic);
+
+// প্রশ্ন ও জবাব: প্রশ্নকারীর পরিচয় গোপন (questions.js)
+funds.use("/:id/questions", q.unlogged);
+funds.get("/:id/questions", signedIn, q.list);
+funds.post("/:id/questions", signedIn, writeLimiter, q.create);
+funds.post("/:id/questions/:qid/messages", signedIn, writeLimiter, q.reply);
+funds.patch("/:id/questions/:qid", signedIn, writeLimiter, q.update);
 
 funds.post("/:id/items", signedIn, writeLimiter, c.createItem);
 funds.patch("/:id/items/:iid", signedIn, writeLimiter, c.updateItem);
